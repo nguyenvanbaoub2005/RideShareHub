@@ -130,12 +130,17 @@ public class RatingService {
         if (principal == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Unauthenticated");
         }
-        if (!companyRepository.existsById(companyId)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy nhà xe");
-        }
+        TransportCompany company = companyRepository.findById(companyId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy nhà xe"));
+
+        boolean isPrivilegedViewer = principal.role() == UserRole.ADMIN
+                || company.getOwner().getId().equals(principal.userId());
+
         return ratingRepository.findAllByCompanyIdWithDetails(companyId)
                 .stream()
-                .map(RatingResponse::from)
+                .map(r -> isPrivilegedViewer
+                        ? RatingResponse.from(r)
+                        : RatingResponse.fromPublic(r, principal.userId()))
                 .toList();
     }
 

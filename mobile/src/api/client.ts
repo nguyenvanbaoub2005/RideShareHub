@@ -408,15 +408,15 @@ export interface CreateRatingPayload {
 
 export interface RatingRecord {
   id: number;
-  bookingId: number;
-  bookingCode: string;
+  bookingId?: number | null;
+  bookingCode?: string | null;
   tripId: number;
   routeName: string;
   companyId: number;
   companyName: string;
   driverId: number;
   driverName: string;
-  passengerId: number;
+  passengerId?: number | null;
   passengerName: string;
   score: number;
   tripScore: number;
@@ -529,6 +529,17 @@ export async function getBookingRating(
   bookingId: number,
 ): Promise<RatingRecord> {
   const result = await request<RatingRecord>(`/api/v1/bookings/${bookingId}/rating`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return result.data;
+}
+
+export async function getCompanyRatings(
+  accessToken: string,
+  companyId: number,
+): Promise<RatingRecord[]> {
+  const result = await request<RatingRecord[]>(`/api/v1/companies/${companyId}/ratings`, {
     method: 'GET',
     headers: { Authorization: `Bearer ${accessToken}` },
   });

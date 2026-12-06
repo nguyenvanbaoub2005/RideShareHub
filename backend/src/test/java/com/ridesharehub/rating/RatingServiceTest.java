@@ -27,6 +27,7 @@ import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,6 +50,8 @@ class RatingServiceTest {
             new AuthPrincipal(101L, "pax@example.com", UserRole.PASSENGER);
     private static final AuthPrincipal OTHER_PASSENGER =
             new AuthPrincipal(102L, "other@example.com", UserRole.PASSENGER);
+    private static final AuthPrincipal COMPANY_PRINCIPAL =
+            new AuthPrincipal(10L, "company@example.com", UserRole.TRANSPORT_COMPANY);
     private static final AuthPrincipal DRIVER_PRINCIPAL =
             new AuthPrincipal(30L, "driver@example.com", UserRole.DRIVER);
 
@@ -193,6 +196,31 @@ class RatingServiceTest {
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
                         .isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT));
+    }
+
+    @Test
+    void listCompanyRatings_masksReviewerIdentityForOtherPassengersButShowsFullToCompanyOwner() {
+        Rating rating = new Rating(booking, trip, company, driver, passenger, 5, 5, 5, 4, "Rất hài lòng!");
+        setField(rating, "id", 701L);
+
+        when(companyRepository.findById(1L)).thenReturn(Optional.of(company));
+        when(ratingRepository.findAllByCompanyIdWithDetails(1L)).thenReturn(List.of(rating));
+
+        // Other passenger sees masked reviewer name & hidden booking/passenger IDs
+        List<RatingResponse> publicView = service.listCompanyRatings(1L, OTHER_PASSENGER);
+        assertThat(publicView).hasSize(1);
+        assertThat(publicView.get(0).passengerName()).isEqualTo("Nguyễn *** Lan");
+        assertThat(publicView.get(0).passengerId()).isNull();
+        assertThat(publicView.get(0).bookingId()).isNull();
+        assertThat(publicView.get(0).bookingCode()).isNull();
+        assertThat(publicView.get(0).comment()).isEqualTo("Rất hài lòng!");
+
+        // Company owner sees full reviewer details
+        List<RatingResponse> ownerView = service.listCompanyRatings(1L, COMPANY_PRINCIPAL);
+        assertThat(ownerView).hasSize(1);
+        assertThat(ownerView.get(0).passengerName()).isEqualTo("Nguyễn Thị Lan");
+        assertThat(ownerView.get(0).passengerId()).isEqualTo(101L);
+        assertThat(ownerView.get(0).bookingCode()).isEqualTo("BK-RATE01");
     }
 
     private static void setField(Object target, String name, Object value) {
