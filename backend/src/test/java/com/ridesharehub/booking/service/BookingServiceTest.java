@@ -23,13 +23,19 @@ import com.ridesharehub.driver.entity.Driver;
 import com.ridesharehub.route.entity.Route;
 import com.ridesharehub.security.AuthPrincipal;
 import com.ridesharehub.trip.entity.Trip;
+import com.ridesharehub.trip.entity.TripStop;
 import com.ridesharehub.trip.enums.TripStatus;
+import com.ridesharehub.trip.enums.TripStopStatus;
+import com.ridesharehub.trip.enums.TripStopType;
 import com.ridesharehub.trip.repository.TripRepository;
+import com.ridesharehub.trip.repository.TripStopRepository;
+import com.ridesharehub.trip.service.TripExecutionService;
 import com.ridesharehub.trip.service.TripSearchService;
 import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -49,6 +55,8 @@ class BookingServiceTest {
     @Mock BookingRepository bookingRepository;
     @Mock TripRepository tripRepository;
     @Mock UserRepository userRepository;
+    @Mock TripStopRepository tripStopRepository;
+    @Mock TripExecutionService tripExecutionService;
 
     private TripSearchService tripSearchService;
     private BookingService service;
@@ -59,6 +67,10 @@ class BookingServiceTest {
             new AuthPrincipal(102L, "passenger2@example.com", UserRole.PASSENGER);
     private static final AuthPrincipal COMPANY_PRINCIPAL =
             new AuthPrincipal(10L, "company@example.com", UserRole.TRANSPORT_COMPANY);
+    private static final AuthPrincipal DRIVER_PRINCIPAL =
+            new AuthPrincipal(301L, "driver@example.com", UserRole.DRIVER);
+    private static final AuthPrincipal OTHER_DRIVER_PRINCIPAL =
+            new AuthPrincipal(302L, "other-driver@example.com", UserRole.DRIVER);
     private static final AuthPrincipal ADMIN_PRINCIPAL =
             new AuthPrincipal(99L, "admin@example.com", UserRole.ADMIN);
 
@@ -92,6 +104,7 @@ class BookingServiceTest {
 
         driver = new Driver(company, "Tài Xế A", "0905999999", "B2-123456");
         setId(driver, 30L);
+        driver.assignUser(301L);
 
         route = new Route(company, "Đà Nẵng - Huế", "Đà Nẵng", "Huế", 120, new BigDecimal("150000.00"));
         setId(route, 40L);
@@ -424,6 +437,164 @@ class BookingServiceTest {
 
             assertThat(resp.status()).isEqualTo(BookingStatus.NO_SHOW);
             assertThat(publishedTrip.getBookedSeats()).isEqualTo(0);
+        }
+
+        @Test
+        void assigned_driver_marks_no_show_during_in_progress_skips_stops_releases_seats_and_broadcasts() {
+            BookingService wiredService = new BookingService(
+                    bookingRepository,
+                    tripRepository,
+                    userRepository,
+                    tripSearchService,
+                    null,
+                    null,
+                    tripStopRepository,
+                    tripExecutionService,
+                    true,
+                    15L,
+                    30L);
+
+            publishedTrip.reserveSeats(2);
+            publishedTrip.acceptAssignment();
+            publishedTrip.startTrip();
+
+            Booking booking = new Booking(
+                    "BK-DRV-NS01",
+                    publishedTrip,
+                    passenger,
+                    "idem-key-drv-ns",
+                    2,
+                    "24 Lê Duẩn, Đà Nẵng",
+                    new BigDecimal("16.068000"),
+                    new BigDecimal("108.221000"),
+                    "15 Hùng Vương, Huế",
+                    new BigDecimal("16.463000"),
+                    new BigDecimal("107.595000"),
+                    new BigDecimal("300000.00"),
+                    true);
+            setId(booking, 810L);
+
+            TripStop pickupStop = new TripStop(
+                    publishedTrip, booking, TripStopType.PICKUP, 1, "24 Lê Duẩn, Đà Nẵng", null, null);
+            setId(pickupStop, 910L);
+            pickupStop.markArrived();
+            TripStop dropoffStop = new TripStop(
+                    publishedTrip, booking, TripStopType.DROPOFF, 100, "15 Hùng Vương, Huế", null, null);
+            setId(dropoffStop, 911L);
+
+            when(bookingRepository.findByIdWithDetails(810L)).thenReturn(Optional.of(booking));
+            when(tripRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(publishedTrip));
+            when(tripStopRepository.findAllByBooking_Id(810L)).thenReturn(List.of(pickupStop, dropoffStop));
+            when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            BookingResponse resp = wiredService.markNoShow(
+                    810L, new CancelBookingRequest("Khách không có mặt tại điểm đón"), DRIVER_PRINCIPAL);
+
+            assertThat(resp.status()).isEqualTo(BookingStatus.NO_SHOW);
+            assertThat(resp.cancelReason()).isEqualTo("Khách không có mặt tại điểm đón");
+            assertThat(publishedTrip.getStatus()).isEqualTo(TripStatus.IN_PROGRESS);
+            assertThat(publishedTrip.getBookedSeats()).isEqualTo(0);
+            assertThat(pickupStop.getStatus()).isEqualTo(TripStopStatus.SKIPPED);
+            assertThat(dropoffStop.getStatus()).isEqualTo(TripStopStatus.SKIPPED);
+            verify(tripStopRepository).save(pickupStop);
+            verify(tripStopRepository).save(dropoffStop);
+            verify(tripExecutionService).broadcastBookingNoShow(publishedTrip);
+        }
+
+        @Test
+        void driver_cannot_mark_no_show_before_trip_is_in_progress() {
+            publishedTrip.reserveSeats(1);
+            Booking booking = new Booking(
+                    "BK-DRV-NS02",
+                    publishedTrip,
+                    passenger,
+                    "idem-key-drv-ns2",
+                    1,
+                    "Điểm đón A",
+                    null,
+                    null,
+                    "Điểm trả B",
+                    null,
+                    null,
+                    new BigDecimal("150000.00"),
+                    true);
+            setId(booking, 811L);
+
+            when(bookingRepository.findByIdWithDetails(811L)).thenReturn(Optional.of(booking));
+            when(tripRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(publishedTrip));
+
+            assertThatThrownBy(() -> service.markNoShow(
+                    811L, new CancelBookingRequest("Vắng mặt"), DRIVER_PRINCIPAL))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                            .isEqualTo(HttpStatus.CONFLICT));
+            verify(bookingRepository, never()).save(any());
+        }
+
+        @Test
+        void unassigned_driver_cannot_mark_no_show() {
+            publishedTrip.reserveSeats(1);
+            publishedTrip.acceptAssignment();
+            publishedTrip.startTrip();
+
+            Booking booking = new Booking(
+                    "BK-DRV-NS03",
+                    publishedTrip,
+                    passenger,
+                    "idem-key-drv-ns3",
+                    1,
+                    "Điểm đón A",
+                    null,
+                    null,
+                    "Điểm trả B",
+                    null,
+                    null,
+                    new BigDecimal("150000.00"),
+                    true);
+            setId(booking, 812L);
+
+            when(bookingRepository.findByIdWithDetails(812L)).thenReturn(Optional.of(booking));
+
+            assertThatThrownBy(() -> service.markNoShow(
+                    812L, new CancelBookingRequest("Vắng mặt"), OTHER_DRIVER_PRINCIPAL))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                            .isEqualTo(HttpStatus.FORBIDDEN));
+            verify(bookingRepository, never()).save(any());
+        }
+
+        @Test
+        void rejects_no_show_when_passenger_already_picked_up() {
+            publishedTrip.reserveSeats(1);
+            publishedTrip.acceptAssignment();
+            publishedTrip.startTrip();
+
+            Booking booking = new Booking(
+                    "BK-DRV-NS04",
+                    publishedTrip,
+                    passenger,
+                    "idem-key-drv-ns4",
+                    1,
+                    "Điểm đón A",
+                    null,
+                    null,
+                    "Điểm trả B",
+                    null,
+                    null,
+                    new BigDecimal("150000.00"),
+                    true);
+            setId(booking, 813L);
+            booking.markPickedUp();
+
+            when(bookingRepository.findByIdWithDetails(813L)).thenReturn(Optional.of(booking));
+            when(tripRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(publishedTrip));
+
+            assertThatThrownBy(() -> service.markNoShow(
+                    813L, new CancelBookingRequest("Vắng mặt"), DRIVER_PRINCIPAL))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                            .isEqualTo(HttpStatus.CONFLICT));
+            verify(bookingRepository, never()).save(any());
         }
 
         @Test

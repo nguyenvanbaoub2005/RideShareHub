@@ -31,6 +31,7 @@ import {
   getDriverTrips,
   getDriverTripStops,
   getTripBookings,
+  markBookingNoShow,
   rejectDriverTrip,
   reportDriverTripIncident,
   sendDriverLocation,
@@ -96,6 +97,13 @@ const INCIDENT_CATEGORIES: { type: TripIncidentType; label: string; icon: string
   { type: 'OTHER', label: 'Sự cố khác', icon: 'ℹ' },
 ];
 
+const NO_SHOW_REASONS: string[] = [
+  'Khách không có mặt tại điểm đón',
+  'Không liên lạc được với hành khách',
+  'Hành khách báo hủy sát giờ',
+  'Lý do khác',
+];
+
 export default function DriverTripDetailScreen() {
   const router = useRouter();
   const { session } = useAuth();
@@ -130,6 +138,11 @@ export default function DriverTripDetailScreen() {
   );
   // Complete trip confirmation modal state
   const [confirmCompleteModal, setConfirmCompleteModal] = useState(false);
+
+  // ADD-01: Driver NO_SHOW confirmation modal state
+  const [noShowStopTarget, setNoShowStopTarget] = useState<TripStopRecord | null>(null);
+  const [noShowReason, setNoShowReason] = useState<string>(NO_SHOW_REASONS[0]);
+  const [noShowCustomReason, setNoShowCustomReason] = useState('');
 
   // SP4-P2-01 (Figma DR-09): Incident Report Modal state
   const [incidentModalOpen, setIncidentModalOpen] = useState(false);
@@ -386,6 +399,45 @@ export default function DriverTripDetailScreen() {
     }
   }
 
+  // ADD-01: Open NO_SHOW modal for a PICKUP stop
+  function openNoShowModal(stop: TripStopRecord) {
+    setNoShowStopTarget(stop);
+    setNoShowReason(NO_SHOW_REASONS[0]);
+    setNoShowCustomReason('');
+  }
+
+  // ADD-01: Confirm marking passenger NO_SHOW (skips PICKUP & DROPOFF stops and releases seats)
+  async function handleConfirmNoShow() {
+    const bookingId = noShowStopTarget?.bookingId;
+    if (!session?.accessToken || !noShowStopTarget || bookingId == null) return;
+    const target = noShowStopTarget;
+    const effectiveReason =
+      noShowReason === 'Lý do khác'
+        ? noShowCustomReason.trim() || 'Hành khách vắng mặt tại điểm đón'
+        : noShowReason;
+
+    setActionLoading(`NOSHOW-${target.id}`);
+    setFeedbackBanner(null);
+    try {
+      await markBookingNoShow(session.accessToken, bookingId, effectiveReason);
+      setNoShowStopTarget(null);
+      setNoShowCustomReason('');
+      setFeedbackBanner({
+        type: 'success',
+        text: `Đã đánh dấu khách ${target.passengerName} vắng mặt (NO_SHOW), tự động bỏ qua điểm đón/trả và hoàn ${target.seatCount} ghế.`,
+      });
+      await loadAll();
+    } catch (err: unknown) {
+      setNoShowStopTarget(null);
+      setFeedbackBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Không thể đánh dấu khách vắng mặt',
+      });
+    } finally {
+      setActionLoading(null);
+    }
+  }
+
   // SP3-P2-01: Complete Trip
   async function handleCompleteTrip() {
     if (!session?.accessToken || !numericTripId) return;
@@ -435,6 +487,7 @@ export default function DriverTripDetailScreen() {
   const assignmentStatus = trip.assignmentStatus ?? 'ASSIGNED';
   const booked = trip.bookedSeats ?? 0;
   const completedStopsCount = stops.filter(s => s.status === 'COMPLETED').length;
+  const noShowBookings = bookings.filter(b => b.status === 'NO_SHOW');
   const allStopsCompleted =
     stops.length === 0 || stops.every(s => s.status === 'COMPLETED' || s.status === 'SKIPPED');
 
@@ -816,23 +869,28 @@ export default function DriverTripDetailScreen() {
               const isPickup = stop.stopType === 'PICKUP';
               const pickupDoneForThisBooking = isBookingPickupCompleted(stop.bookingId);
               const isBlockedDropoff = !isPickup && !pickupDoneForThisBooking;
-              const isBusy = actionLoading === `STOP-${stop.id}`;
+              const isBusy = actionLoading === `STOP-${stop.id}` || actionLoading === `NOSHOW-${stop.id}`;
+              const isSkipped = stop.status === 'SKIPPED';
 
               const statusLabel =
                 stop.status === 'COMPLETED'
                   ? isPickup
                     ? '✓ Đã đón khách'
                     : '✓ Đã trả khách'
-                  : stop.status === 'ARRIVED'
-                    ? '● Xe đã đến điểm'
-                    : '○ Chờ đến điểm';
+                  : isSkipped
+                    ? '⊘ Đã bỏ qua (Vắng mặt)'
+                    : stop.status === 'ARRIVED'
+                      ? '● Xe đã đến điểm'
+                      : '○ Chờ đến điểm';
 
               const statusColor =
                 stop.status === 'COMPLETED'
                   ? '#15803D'
-                  : stop.status === 'ARRIVED'
-                    ? '#B45309'
-                    : COLORS.slate500;
+                  : isSkipped
+                    ? COLORS.slate500
+                    : stop.status === 'ARRIVED'
+                      ? '#B45309'
+                      : COLORS.slate500;
 
               return (
                 <View
@@ -840,6 +898,7 @@ export default function DriverTripDetailScreen() {
                   style={[
                     styles.stopCard,
                     stop.status === 'COMPLETED' && styles.stopCardCompleted,
+                    isSkipped && styles.stopCardSkipped,
                     stop.status === 'ARRIVED' && styles.stopCardArrived,
                   ]}
                 >
@@ -903,7 +962,9 @@ export default function DriverTripDetailScreen() {
                   </View>
 
                   {/* Stop Transition Action Buttons when Trip is IN_PROGRESS */}
-                  {trip.status === 'IN_PROGRESS' && stop.status !== 'COMPLETED' ? (
+                  {trip.status === 'IN_PROGRESS' &&
+                  stop.status !== 'COMPLETED' &&
+                  stop.status !== 'SKIPPED' ? (
                     <View style={styles.stopActionArea}>
                       {isBlockedDropoff ? (
                         <View style={styles.blockedDropoffNote}>
@@ -949,12 +1010,53 @@ export default function DriverTripDetailScreen() {
                           )}
                         </Pressable>
                       ) : null}
+
+                      {/* ADD-01: Mark passenger NO_SHOW on PICKUP stop */}
+                      {isPickup && stop.bookingId != null ? (
+                        <Pressable
+                          style={[styles.noShowBtn, isBusy && { opacity: 0.6 }]}
+                          disabled={actionLoading != null}
+                          onPress={() => openNoShowModal(stop)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Đánh dấu khách ${stop.passengerName} vắng mặt`}
+                        >
+                          <Text style={styles.noShowBtnText}>
+                            ✕ Khách vắng mặt (NO_SHOW)
+                          </Text>
+                        </Pressable>
+                      ) : null}
                     </View>
                   ) : null}
                 </View>
               );
             })
           )}
+
+          {/* ADD-01: Summary of bookings marked NO_SHOW (skipped stops) */}
+          {noShowBookings.length > 0 ? (
+            <View style={styles.noShowSummaryBox}>
+              <Text style={styles.noShowSummaryTitle}>
+                KHÁCH VẮNG MẶT — ĐÃ BỎ QUA ĐIỂM DỪNG ({noShowBookings.length})
+              </Text>
+              <View style={{ gap: 8, marginTop: 8 }}>
+                {noShowBookings.map(b => (
+                  <View key={b.id} style={styles.noShowSummaryRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.noShowSummaryName}>
+                        {b.passengerName} · {b.seatCount} ghế ({b.bookingCode})
+                      </Text>
+                      <Text style={styles.noShowSummaryReason} numberOfLines={2}>
+                        {b.cancelReason || 'Khách vắng mặt tại điểm đón'}
+                      </Text>
+                    </View>
+                    <View style={styles.noShowPill}>
+                      <Text style={styles.noShowPillText}>NO_SHOW</Text>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : null}
         </View>
 
         {/* Route timeline card */}
@@ -1092,8 +1194,10 @@ export default function DriverTripDetailScreen() {
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>Hoàn thành chuyến đi?</Text>
             <Text style={styles.modalDesc}>
-              Tất cả {stops.length} điểm đón/trả khách đã hoàn tất. Bạn xác nhận kết thúc chuyến đi{' '}
-              {trip.origin} → {trip.destination}?
+              {stops.length > 0
+                ? `Tất cả ${stops.length} điểm đón/trả khách đã hoàn tất.`
+                : 'Tất cả điểm đón/trả còn hiệu lực đã được xử lý.'}{' '}
+              Bạn xác nhận kết thúc chuyến đi {trip.origin} → {trip.destination}?
             </Text>
             <View style={styles.modalActions}>
               <Pressable
@@ -1114,6 +1218,95 @@ export default function DriverTripDetailScreen() {
                   <ActivityIndicator color="#ffffff" size="small" />
                 ) : (
                   <Text style={styles.modalConfirmText}>Hoàn thành chuyến</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ADD-01: Confirm Passenger NO_SHOW Modal */}
+      <Modal
+        visible={noShowStopTarget !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setNoShowStopTarget(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Xác nhận khách vắng mặt (NO_SHOW)?</Text>
+            <Text style={styles.modalDesc}>
+              Hành khách{' '}
+              <Text style={{ fontWeight: '800', color: COLORS.slate900 }}>
+                {noShowStopTarget?.passengerName}
+              </Text>{' '}
+              ({noShowStopTarget?.seatCount} ghế · {noShowStopTarget?.bookingCode}) sẽ được đánh dấu
+              vắng mặt. Cả điểm đón và điểm trả của khách sẽ tự động bỏ qua và hoàn ghế trống về
+              chuyến xe.
+            </Text>
+
+            <View style={{ gap: 8, marginBottom: 14 }}>
+              {NO_SHOW_REASONS.map(reasonOption => {
+                const selected = noShowReason === reasonOption;
+                return (
+                  <Pressable
+                    key={reasonOption}
+                    style={[
+                      styles.reasonOptionBtn,
+                      selected && styles.reasonOptionBtnSelected,
+                    ]}
+                    onPress={() => setNoShowReason(reasonOption)}
+                    accessibilityRole="button"
+                  >
+                    <View
+                      style={[
+                        styles.reasonRadio,
+                        selected && styles.reasonRadioSelected,
+                      ]}
+                    />
+                    <Text
+                      style={[
+                        styles.reasonOptionText,
+                        selected && { color: COLORS.rose, fontWeight: '800' },
+                      ]}
+                    >
+                      {reasonOption}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+
+              {noShowReason === 'Lý do khác' ? (
+                <TextInput
+                  value={noShowCustomReason}
+                  onChangeText={setNoShowCustomReason}
+                  maxLength={250}
+                  placeholder="Nhập ghi chú ngắn gọn..."
+                  placeholderTextColor={COLORS.slate400}
+                  style={styles.reasonInput}
+                />
+              ) : null}
+            </View>
+
+            <View style={styles.modalActions}>
+              <Pressable
+                style={styles.modalCancelBtn}
+                disabled={actionLoading != null}
+                onPress={() => setNoShowStopTarget(null)}
+                accessibilityRole="button"
+              >
+                <Text style={styles.modalCancelText}>Quay lại</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.modalConfirmBtn, { backgroundColor: COLORS.rose }]}
+                disabled={actionLoading != null}
+                onPress={handleConfirmNoShow}
+                accessibilityRole="button"
+              >
+                {actionLoading === `NOSHOW-${noShowStopTarget?.id}` ? (
+                  <ActivityIndicator color="#ffffff" size="small" />
+                ) : (
+                  <Text style={styles.modalConfirmText}>Xác nhận vắng mặt</Text>
                 )}
               </Pressable>
             </View>
@@ -1657,6 +1850,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#F0FDF4',
     opacity: 0.9,
   },
+  stopCardSkipped: {
+    borderColor: COLORS.slate200,
+    backgroundColor: COLORS.slate50,
+    opacity: 0.78,
+  },
   stopTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1787,6 +1985,104 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#92400E',
     fontWeight: '600',
+  },
+  noShowBtn: {
+    marginTop: 8,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: '#FECACA',
+    backgroundColor: '#FFF1F2',
+    alignItems: 'center',
+  },
+  noShowBtnText: {
+    color: COLORS.rose,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  noShowSummaryBox: {
+    marginTop: 10,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.slate100,
+  },
+  noShowSummaryTitle: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.slate500,
+    letterSpacing: 0.6,
+  },
+  noShowSummaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: COLORS.slate50,
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+  },
+  noShowSummaryName: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.slate700,
+  },
+  noShowSummaryReason: {
+    fontSize: 11,
+    color: COLORS.slate500,
+    marginTop: 2,
+  },
+  noShowPill: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  noShowPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#991B1B',
+  },
+  reasonOptionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    backgroundColor: '#ffffff',
+  },
+  reasonOptionBtnSelected: {
+    borderColor: COLORS.rose,
+    backgroundColor: '#FFF1F2',
+  },
+  reasonRadio: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: COLORS.slate400,
+  },
+  reasonRadioSelected: {
+    borderColor: COLORS.rose,
+    backgroundColor: COLORS.rose,
+  },
+  reasonOptionText: {
+    fontSize: 13,
+    color: COLORS.slate700,
+    fontWeight: '600',
+    flex: 1,
+  },
+  reasonInput: {
+    borderWidth: 1.5,
+    borderColor: COLORS.slate200,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 13,
+    color: COLORS.slate900,
   },
 
   timeline: { flexDirection: 'row', gap: 14 },
