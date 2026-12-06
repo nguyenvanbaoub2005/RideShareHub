@@ -17,6 +17,7 @@ import com.ridesharehub.company.repository.CompanyRepository;
 import com.ridesharehub.company.repository.VehicleRepository;
 import com.ridesharehub.driver.entity.Driver;
 import com.ridesharehub.driver.repository.DriverRepository;
+import com.ridesharehub.notification.repository.NotificationRepository;
 import com.ridesharehub.route.entity.Route;
 import com.ridesharehub.route.repository.RouteRepository;
 import com.ridesharehub.security.AuthPrincipal;
@@ -77,6 +78,7 @@ class ConcurrentBookingTest {
     @Autowired private DriverRepository driverRepository;
     @Autowired private CompanyRepository companyRepository;
     @Autowired private UserRepository userRepository;
+    @Autowired private NotificationRepository notificationRepository;
 
     private User passenger1;
     private User passenger2;
@@ -84,6 +86,7 @@ class ConcurrentBookingTest {
 
     @BeforeEach
     void setUp() {
+        notificationRepository.deleteAll();
         bookingRepository.deleteAll();
         tripRepository.deleteAll();
         routeRepository.deleteAll();

@@ -19,6 +19,7 @@ import com.ridesharehub.company.repository.CompanyRepository;
 import com.ridesharehub.company.repository.VehicleRepository;
 import com.ridesharehub.driver.entity.Driver;
 import com.ridesharehub.driver.repository.DriverRepository;
+import com.ridesharehub.notification.repository.NotificationRepository;
 import com.ridesharehub.rating.repository.RatingRepository;
 import com.ridesharehub.route.entity.Route;
 import com.ridesharehub.route.repository.RouteRepository;
@@ -68,6 +69,7 @@ class OpenApiAndAdminApiIntegrationTest {
     @Autowired private RouteProposalRepository routeProposalRepository;
     @Autowired private TripIncidentRepository tripIncidentRepository;
     @Autowired private RatingRepository ratingRepository;
+    @Autowired private NotificationRepository notificationRepository;
 
     private MockMvc mockMvc;
 
@@ -76,6 +78,7 @@ class OpenApiAndAdminApiIntegrationTest {
         mockMvc = MockMvcBuilders.webAppContextSetup(context)
                 .apply(springSecurity())
                 .build();
+        notificationRepository.deleteAll();
         ratingRepository.deleteAll();
         tripIncidentRepository.deleteAll();
         tripStopRepository.deleteAll();
