@@ -273,6 +273,29 @@ export function TripListPage() {
                       <div style={{ fontSize: 12, color: 'var(--slate-500)', marginTop: 2 }}>
                         {t.driverName}
                       </div>
+                      {t.assignmentStatus === 'REJECTED' && (
+                        <div
+                          style={{
+                            marginTop: 4,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            color: '#b91c1c',
+                            background: '#fef2f2',
+                            border: '1px solid #fecaca',
+                            borderRadius: 6,
+                            padding: '3px 7px',
+                            display: 'inline-block',
+                          }}
+                        >
+                          ✕ Tài xế từ chối
+                          {t.rejectionReason ? `: ${t.rejectionReason}` : ''}
+                        </div>
+                      )}
+                      {t.assignmentStatus === 'ACCEPTED' && (
+                        <div style={{ marginTop: 3, fontSize: 11, fontWeight: 600, color: '#0f766e' }}>
+                          ✓ Đã nhận chuyến
+                        </div>
+                      )}
                     </td>
                     <td style={{ fontSize: 13, fontWeight: 600 }}>
                       {t.bookedSeats ?? 0} / {t.seatCapacity}

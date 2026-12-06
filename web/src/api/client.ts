@@ -122,6 +122,8 @@ export interface TripResponse {
   fare: number;
   note: string | null;
   status: TripStatus;
+  assignmentStatus?: 'ASSIGNED' | 'ACCEPTED' | 'REJECTED';
+  rejectionReason?: string | null;
   createdAt: string;
 }
 

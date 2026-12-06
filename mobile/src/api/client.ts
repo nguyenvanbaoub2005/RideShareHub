@@ -294,6 +294,7 @@ export interface DriverTripSummary {
   note?: string | null;
   status: 'DRAFT' | 'PUBLISHED' | 'FULL' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
   assignmentStatus?: 'ASSIGNED' | 'ACCEPTED' | 'REJECTED';
+  rejectionReason?: string | null;
 }
 
 export interface DriverProfile {
@@ -628,10 +629,12 @@ export async function acceptDriverTrip(
 export async function rejectDriverTrip(
   accessToken: string,
   tripId: number,
+  reason: string,
 ): Promise<DriverTripSummary> {
   const result = await request<DriverTripSummary>(`/api/v1/driver/trips/${tripId}/reject`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({ reason: reason.trim() }),
   });
   return result.data;
 }

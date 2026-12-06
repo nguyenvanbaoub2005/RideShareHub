@@ -108,6 +108,13 @@ const NO_SHOW_REASONS: string[] = [
   'Lý do khác',
 ];
 
+const REJECT_TRIP_REASONS: string[] = [
+  'Xe đang bận hoặc cần bảo dưỡng',
+  'Trùng lịch cá nhân / chuyến khác',
+  'Sự cố sức khỏe',
+  'Lý do khác',
+];
+
 export default function DriverTripDetailScreen() {
   const router = useRouter();
   const { session } = useAuth();
@@ -136,10 +143,13 @@ export default function DriverTripDetailScreen() {
     text: string;
   } | null>(null);
 
-  // SP3-P2-05: Accept / Reject confirmation modal state
+  // SP3-P2-05 & ADD-06 (Figma DR-05): Accept / Reject confirmation modal & reason state
   const [confirmDecisionModal, setConfirmDecisionModal] = useState<'ACCEPT' | 'REJECT' | null>(
     null,
   );
+  const [rejectReasonOption, setRejectReasonOption] = useState<string>('');
+  const [rejectCustomReason, setRejectCustomReason] = useState<string>('');
+  const [rejectReasonTried, setRejectReasonTried] = useState(false);
   // Complete trip confirmation modal state
   const [confirmCompleteModal, setConfirmCompleteModal] = useState(false);
 
@@ -280,17 +290,37 @@ export default function DriverTripDetailScreen() {
     onManualFeedback: setFeedbackBanner,
   });
 
-  // SP3-P2-01b & SP3-P2-05: Execute Accept or Reject after user confirms in dialog
+  // SP3-P2-01b, SP3-P2-05 & ADD-06: Execute Accept or Reject (with mandatory reason) after user confirms
+  function openDecisionModal(decision: 'ACCEPT' | 'REJECT') {
+    setRejectReasonOption('');
+    setRejectCustomReason('');
+    setRejectReasonTried(false);
+    setConfirmDecisionModal(decision);
+  }
+
   async function handleConfirmAssignmentDecision() {
     if (!session?.accessToken || !numericTripId || !confirmDecisionModal) return;
     const decision = confirmDecisionModal;
+
+    let effectiveRejectReason = '';
+    if (decision === 'REJECT') {
+      setRejectReasonTried(true);
+      effectiveRejectReason =
+        rejectReasonOption === 'Lý do khác'
+          ? rejectCustomReason.trim()
+          : rejectReasonOption.trim();
+      if (!effectiveRejectReason) {
+        return;
+      }
+    }
+
     setActionLoading(decision);
     setFeedbackBanner(null);
     try {
       const updated =
         decision === 'ACCEPT'
           ? await acceptDriverTrip(session.accessToken, numericTripId)
-          : await rejectDriverTrip(session.accessToken, numericTripId);
+          : await rejectDriverTrip(session.accessToken, numericTripId, effectiveRejectReason);
       setTrip(updated);
       setConfirmDecisionModal(null);
       setFeedbackBanner({
@@ -298,7 +328,7 @@ export default function DriverTripDetailScreen() {
         text:
           decision === 'ACCEPT'
             ? 'Bạn đã xác nhận nhận chuyến đi. Giờ có thể bắt đầu hành trình khi đến giờ xuất phát.'
-            : 'Bạn đã từ chối nhận chuyến đi này.',
+            : `Đã gửi phản hồi từ chối chuyến (Lý do: ${effectiveRejectReason}) để nhà xe điều phối lại.`,
       });
       await loadAll();
     } catch (err: unknown) {
@@ -575,7 +605,7 @@ export default function DriverTripDetailScreen() {
               <Pressable
                 style={[styles.rejectBtn, actionLoading != null && { opacity: 0.6 }]}
                 disabled={actionLoading != null}
-                onPress={() => setConfirmDecisionModal('REJECT')}
+                onPress={() => openDecisionModal('REJECT')}
                 accessibilityRole="button"
                 accessibilityLabel="Từ chối nhận chuyến"
               >
@@ -584,7 +614,7 @@ export default function DriverTripDetailScreen() {
               <Pressable
                 style={[styles.acceptBtn, actionLoading != null && { opacity: 0.6 }]}
                 disabled={actionLoading != null}
-                onPress={() => setConfirmDecisionModal('ACCEPT')}
+                onPress={() => openDecisionModal('ACCEPT')}
                 accessibilityRole="button"
                 accessibilityLabel="Xác nhận nhận chuyến"
               >
@@ -600,6 +630,11 @@ export default function DriverTripDetailScreen() {
             <Text style={{ fontSize: 14, fontWeight: '800', color: '#991B1B', marginBottom: 4 }}>
               ✕ Bạn đã từ chối nhận chuyến này
             </Text>
+            {trip.rejectionReason ? (
+              <Text style={{ fontSize: 13, fontWeight: '700', color: '#991B1B', marginBottom: 4 }}>
+                Lý do: {trip.rejectionReason}
+              </Text>
+            ) : null}
             <Text style={{ fontSize: 13, color: '#7F1D1D', lineHeight: 19 }}>
               Nhà xe đã ghi nhận phản hồi và sẽ điều phối tài xế khác cho chuyến xe.
             </Text>
@@ -1283,8 +1318,65 @@ export default function DriverTripDetailScreen() {
             <Text style={styles.modalDesc}>
               {confirmDecisionModal === 'ACCEPT'
                 ? `Bạn xác nhận nhận điều hành chuyến ${trip.origin} → ${trip.destination} khởi hành lúc ${formatTime(trip.departureTime)} trên xe ${trip.vehiclePlate}?`
-                : `Bạn có chắc chắn muốn từ chối chuyến ${trip.origin} → ${trip.destination}? Sau khi từ chối, nhà xe sẽ được thông báo để phân công tài xế khác.`}
+                : `Vui lòng chọn lý do từ chối chuyến ${trip.origin} → ${trip.destination} để nhà xe kịp thời điều phối tài xế thay thế:`}
             </Text>
+
+            {/* ADD-06 (Figma DR-05): Mandatory Rejection Reason Selector */}
+            {confirmDecisionModal === 'REJECT' ? (
+              <View style={{ gap: 8, marginBottom: 14 }}>
+                {REJECT_TRIP_REASONS.map(option => {
+                  const selected = rejectReasonOption === option;
+                  return (
+                    <Pressable
+                      key={option}
+                      style={[
+                        styles.reasonOptionBtn,
+                        selected && styles.reasonOptionBtnSelected,
+                      ]}
+                      onPress={() => setRejectReasonOption(option)}
+                      accessibilityRole="button"
+                    >
+                      <View
+                        style={[
+                          styles.reasonRadio,
+                          selected && styles.reasonRadioSelected,
+                        ]}
+                      />
+                      <Text
+                        style={[
+                          styles.reasonOptionText,
+                          selected && { color: COLORS.rose, fontWeight: '800' },
+                        ]}
+                      >
+                        {option}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+
+                {rejectReasonOption === 'Lý do khác' ? (
+                  <TextInput
+                    value={rejectCustomReason}
+                    onChangeText={setRejectCustomReason}
+                    maxLength={250}
+                    placeholder="Nhập lý do cụ thể của bạn *"
+                    placeholderTextColor={COLORS.slate400}
+                    style={[
+                      styles.reasonInput,
+                      rejectReasonTried && !rejectCustomReason.trim() && { borderColor: COLORS.rose },
+                    ]}
+                  />
+                ) : null}
+
+                {rejectReasonTried &&
+                (!rejectReasonOption ||
+                  (rejectReasonOption === 'Lý do khác' && !rejectCustomReason.trim())) ? (
+                  <Text style={{ color: COLORS.rose, fontSize: 12, fontWeight: '700' }}>
+                    * Vui lòng chọn hoặc nhập lý do từ chối chuyến đi.
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
 
             <View style={styles.modalActions}>
               <Pressable

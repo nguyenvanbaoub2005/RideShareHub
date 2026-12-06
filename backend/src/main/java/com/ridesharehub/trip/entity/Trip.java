@@ -68,6 +68,9 @@ public class Trip {
     @Column(name = "assignment_status", nullable = false, length = 20)
     private DriverAssignmentStatus assignmentStatus = DriverAssignmentStatus.ASSIGNED;
 
+    @Column(name = "rejection_reason", length = 500)
+    private String rejectionReason;
+
     @Column(name = "accepted_at")
     private Instant acceptedAt;
 
@@ -158,6 +161,7 @@ public class Trip {
         this.vehicle = vehicle;
         this.driver = driver;
         this.assignmentStatus = DriverAssignmentStatus.ASSIGNED;
+        this.rejectionReason = null;
         this.acceptedAt = null;
         this.departureTime = departureTime;
         this.fare = fare;
@@ -179,26 +183,37 @@ public class Trip {
             throw new IllegalStateException("Assignment was already rejected");
         }
         this.assignmentStatus = DriverAssignmentStatus.ACCEPTED;
+        this.rejectionReason = null;
         this.acceptedAt = Instant.now();
         this.updatedAt = Instant.now();
     }
 
     /**
-     * SP3-P2-01b: Driver rejects the assigned trip before accepting/starting it.
+     * SP3-P2-01b & ADD-06: Driver rejects the assigned trip before accepting/starting it.
      */
     public void rejectAssignment() {
+        rejectAssignment(null);
+    }
+
+    public void rejectAssignment(String reason) {
         if (this.status == TripStatus.IN_PROGRESS
                 || this.status == TripStatus.COMPLETED
                 || this.status == TripStatus.CANCELLED) {
             throw new IllegalStateException("Cannot reject assignment when trip is in status: " + this.status);
         }
+        String normalizedReason = (reason != null && !reason.isBlank()) ? reason.strip() : null;
         if (this.assignmentStatus == DriverAssignmentStatus.REJECTED) {
+            if (normalizedReason != null && this.rejectionReason == null) {
+                this.rejectionReason = normalizedReason;
+                this.updatedAt = Instant.now();
+            }
             return; // Idempotent
         }
         if (this.assignmentStatus == DriverAssignmentStatus.ACCEPTED) {
             throw new IllegalStateException("Cannot reject a trip that has already been accepted");
         }
         this.assignmentStatus = DriverAssignmentStatus.REJECTED;
+        this.rejectionReason = normalizedReason;
         this.updatedAt = Instant.now();
     }
 
@@ -305,6 +320,7 @@ public class Trip {
     public String getNote()              { return note; }
     public TripStatus getStatus()        { return status; }
     public DriverAssignmentStatus getAssignmentStatus() { return assignmentStatus; }
+    public String getRejectionReason()   { return rejectionReason; }
     public Instant getAcceptedAt()       { return acceptedAt; }
     public Instant getStartedAt()        { return startedAt; }
     public Instant getCompletedAt()      { return completedAt; }
