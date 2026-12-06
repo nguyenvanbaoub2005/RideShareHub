@@ -470,6 +470,11 @@ public class TripExecutionService {
         broadcastSnapshot(trip, "INCIDENT_REPORTED");
     }
 
+    /** Called by BookingService when a booking is marked NO_SHOW so live views refresh immediately. */
+    public void broadcastBookingNoShow(Trip trip) {
+        broadcastSnapshot(trip, "BOOKING_NO_SHOW");
+    }
+
     /** Used by WebSocket handshake/connection handler to authorize subscription. */
     @Transactional(readOnly = true)
     public boolean canObserveTrip(Long tripId, AuthPrincipal principal) {

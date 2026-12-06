@@ -9,7 +9,7 @@
  */
 
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -31,9 +31,9 @@ import {
   getDriverTrips,
   getDriverTripStops,
   getTripBookings,
+  markBookingNoShow,
   rejectDriverTrip,
   reportDriverTripIncident,
-  sendDriverLocation,
   startDriverTrip,
   updateDriverStopStatus,
   type BookingRecord,
@@ -54,6 +54,11 @@ import {
   SeatGlyph,
   StatusBadge,
 } from '../../../src/components/UI';
+import {
+  DriverRouteMapCard,
+  openExternalDirections,
+} from '../../../src/components/DriverRouteMapCard';
+import { useDriverGpsTracker } from '../../../src/hooks/useDriverGpsTracker';
 import { CARD_SHADOW, COLORS, PRIMARY_SHADOW } from '../../../src/theme/tokens';
 
 function formatTime(iso: string): string {
@@ -96,6 +101,13 @@ const INCIDENT_CATEGORIES: { type: TripIncidentType; label: string; icon: string
   { type: 'OTHER', label: 'Sự cố khác', icon: 'ℹ' },
 ];
 
+const NO_SHOW_REASONS: string[] = [
+  'Khách không có mặt tại điểm đón',
+  'Không liên lạc được với hành khách',
+  'Hành khách báo hủy sát giờ',
+  'Lý do khác',
+];
+
 export default function DriverTripDetailScreen() {
   const router = useRouter();
   const { session } = useAuth();
@@ -131,6 +143,11 @@ export default function DriverTripDetailScreen() {
   // Complete trip confirmation modal state
   const [confirmCompleteModal, setConfirmCompleteModal] = useState(false);
 
+  // ADD-01: Driver NO_SHOW confirmation modal state
+  const [noShowStopTarget, setNoShowStopTarget] = useState<TripStopRecord | null>(null);
+  const [noShowReason, setNoShowReason] = useState<string>(NO_SHOW_REASONS[0]);
+  const [noShowCustomReason, setNoShowCustomReason] = useState('');
+
   // SP4-P2-01 (Figma DR-09): Incident Report Modal state
   const [incidentModalOpen, setIncidentModalOpen] = useState(false);
   const [incidentType, setIncidentType] = useState<TripIncidentType | null>(null);
@@ -138,15 +155,6 @@ export default function DriverTripDetailScreen() {
   const [incidentTried, setIncidentTried] = useState(false);
   const [incidentConfirmStep, setIncidentConfirmStep] = useState(false);
   const [incidentSentSuccess, setIncidentSentSuccess] = useState<TripIncidentRecord | null>(null);
-
-  // GPS simulation / periodic ingestion state while IN_PROGRESS
-  const [autoGpsEnabled, setAutoGpsEnabled] = useState(true);
-  const [lastGpsInfo, setLastGpsInfo] = useState<{
-    lat: number;
-    lng: number;
-    time: string;
-  } | null>(null);
-  const gpsStepRef = useRef(0);
 
   const loadAll = useCallback(async (isPull = false) => {
     if (!session?.accessToken || !numericTripId) return;
@@ -249,59 +257,28 @@ export default function DriverTripDetailScreen() {
     return interpolated;
   }, [stops, trip?.origin, trip?.destination]);
 
-  const transmitNextGpsSample = useCallback(
-    async (manual = false) => {
-      if (!session?.accessToken || !numericTripId || routeWaypoints.length === 0) return;
-      if (manual) setActionLoading('GPS');
-      try {
-        // Target next pending/arrived stop if available, otherwise step through waypoints
-        const nextStop = stops.find(s => s.status !== 'COMPLETED' && s.status !== 'SKIPPED');
-        const idx = gpsStepRef.current % routeWaypoints.length;
-        gpsStepRef.current += 1;
-        let wp = routeWaypoints[idx];
-        if (nextStop?.status === 'ARRIVED' && nextStop.latitude != null && nextStop.longitude != null) {
-          wp = { lat: Number(nextStop.latitude), lng: Number(nextStop.longitude) };
-        }
-        await sendDriverLocation(session.accessToken, numericTripId, {
-          latitude: wp.lat,
-          longitude: wp.lng,
-          heading: 32,
-          speedKmh: nextStop?.status === 'ARRIVED' ? 0 : 42,
-        });
-        setLastGpsInfo({
-          lat: wp.lat,
-          lng: wp.lng,
-          time: new Date().toLocaleTimeString('vi-VN'),
-        });
-        if (manual) {
-          setFeedbackBanner({
-            type: 'success',
-            text: `Đã gửi vị trí GPS (${wp.lat.toFixed(4)}, ${wp.lng.toFixed(4)}) lên hệ thống Realtime.`,
-          });
-        }
-      } catch (err: unknown) {
-        if (manual) {
-          setFeedbackBanner({
-            type: 'error',
-            text: err instanceof Error ? err.message : 'Không thể gửi vị trí GPS',
-          });
-        }
-      } finally {
-        if (manual) setActionLoading(null);
-      }
-    },
-    [session?.accessToken, numericTripId, routeWaypoints, stops],
-  );
-
-  // Automatic periodic GPS broadcast every 8s while trip is IN_PROGRESS and autoGpsEnabled is true
-  useEffect(() => {
-    if (trip?.status !== 'IN_PROGRESS' || !autoGpsEnabled) return;
-    transmitNextGpsSample(false);
-    const timer = setInterval(() => {
-      transmitNextGpsSample(false);
-    }, 8000);
-    return () => clearInterval(timer);
-  }, [trip?.status, autoGpsEnabled, transmitNextGpsSample]);
+  // ADD-03: Real device GPS broadcaster (`expo-location`) with permission alerts & optional demo simulation
+  const {
+    gpsMode,
+    setGpsMode,
+    autoGpsEnabled,
+    setAutoGpsEnabled,
+    gpsStatus,
+    gpsErrorMessage,
+    lastGpsInfo,
+    sendingManual: sendingGpsManual,
+    ensureLocationReady,
+    sendGpsNow,
+    retryRealGps,
+    openSettings: openLocationSettings,
+  } = useDriverGpsTracker({
+    accessToken: session?.accessToken,
+    tripId: numericTripId,
+    isTripInProgress: trip?.status === 'IN_PROGRESS',
+    stops,
+    routeWaypoints,
+    onManualFeedback: setFeedbackBanner,
+  });
 
   // SP3-P2-01b & SP3-P2-05: Execute Accept or Reject after user confirms in dialog
   async function handleConfirmAssignmentDecision() {
@@ -335,8 +312,8 @@ export default function DriverTripDetailScreen() {
     }
   }
 
-  // SP3-P2-01: Start Trip
-  async function handleStartTrip() {
+  // SP3-P2-01 & ADD-03: Start Trip (requests location permission upfront when using Real GPS)
+  async function executeStartTrip(modeUsed: 'REAL' | 'SIMULATION') {
     if (!session?.accessToken || !numericTripId) return;
     setActionLoading('START');
     setFeedbackBanner(null);
@@ -345,7 +322,10 @@ export default function DriverTripDetailScreen() {
       setTrip(updated);
       setFeedbackBanner({
         type: 'success',
-        text: 'Đã bắt đầu hành trình! Hệ thống đang phát GPS trực tiếp và mở danh sách điểm đón/trả.',
+        text:
+          modeUsed === 'REAL'
+            ? 'Đã bắt đầu hành trình! Hệ thống đang phát GPS thật từ thiết bị và mở danh sách điểm đón/trả.'
+            : 'Đã bắt đầu hành trình (chế độ mô phỏng GPS cho demo) và mở danh sách điểm đón/trả.',
       });
       await loadAll();
     } catch (err: unknown) {
@@ -356,6 +336,39 @@ export default function DriverTripDetailScreen() {
     } finally {
       setActionLoading(null);
     }
+  }
+
+  async function handleStartTrip() {
+    if (!session?.accessToken || !numericTripId) return;
+    if (gpsMode === 'REAL') {
+      const readyState = await ensureLocationReady();
+      if (readyState === 'SERVICES_DISABLED' || readyState === 'PERMISSION_DENIED') {
+        const title =
+          readyState === 'SERVICES_DISABLED'
+            ? 'GPS trên thiết bị đang tắt'
+            : 'Chưa cấp quyền vị trí GPS';
+        const message =
+          readyState === 'SERVICES_DISABLED'
+            ? 'Hãy bật Dịch vụ vị trí (GPS) để hành khách theo dõi xe trực tiếp, hoặc chuyển sang chế độ Mô phỏng để chạy thử.'
+            : 'RideShareHub cần quyền truy cập vị trí để phát GPS thật của xe. Bạn có thể mở Cài đặt để bật quyền hoặc dùng chế độ Mô phỏng.';
+        Alert.alert(title, message, [
+          { text: 'Hủy', style: 'cancel' },
+          {
+            text: 'Dùng mô phỏng & Bắt đầu',
+            onPress: () => {
+              setGpsMode('SIMULATION');
+              void executeStartTrip('SIMULATION');
+            },
+          },
+          {
+            text: 'Mở Cài đặt',
+            onPress: () => void openLocationSettings(),
+          },
+        ]);
+        return;
+      }
+    }
+    await executeStartTrip(gpsMode);
   }
 
   // SP3-P2-01: Stop status transition (ARRIVED -> PICKED_UP / DROPPED_OFF)
@@ -380,6 +393,45 @@ export default function DriverTripDetailScreen() {
       setFeedbackBanner({
         type: 'error',
         text: err instanceof Error ? err.message : 'Không thể cập nhật điểm dừng',
+      });
+    } finally {
+      setActionLoading(null);
+    }
+  }
+
+  // ADD-01: Open NO_SHOW modal for a PICKUP stop
+  function openNoShowModal(stop: TripStopRecord) {
+    setNoShowStopTarget(stop);
+    setNoShowReason(NO_SHOW_REASONS[0]);
+    setNoShowCustomReason('');
+  }
+
+  // ADD-01: Confirm marking passenger NO_SHOW (skips PICKUP & DROPOFF stops and releases seats)
+  async function handleConfirmNoShow() {
+    const bookingId = noShowStopTarget?.bookingId;
+    if (!session?.accessToken || !noShowStopTarget || bookingId == null) return;
+    const target = noShowStopTarget;
+    const effectiveReason =
+      noShowReason === 'Lý do khác'
+        ? noShowCustomReason.trim() || 'Hành khách vắng mặt tại điểm đón'
+        : noShowReason;
+
+    setActionLoading(`NOSHOW-${target.id}`);
+    setFeedbackBanner(null);
+    try {
+      await markBookingNoShow(session.accessToken, bookingId, effectiveReason);
+      setNoShowStopTarget(null);
+      setNoShowCustomReason('');
+      setFeedbackBanner({
+        type: 'success',
+        text: `Đã đánh dấu khách ${target.passengerName} vắng mặt (NO_SHOW), tự động bỏ qua điểm đón/trả và hoàn ${target.seatCount} ghế.`,
+      });
+      await loadAll();
+    } catch (err: unknown) {
+      setNoShowStopTarget(null);
+      setFeedbackBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Không thể đánh dấu khách vắng mặt',
       });
     } finally {
       setActionLoading(null);
@@ -435,6 +487,7 @@ export default function DriverTripDetailScreen() {
   const assignmentStatus = trip.assignmentStatus ?? 'ASSIGNED';
   const booked = trip.bookedSeats ?? 0;
   const completedStopsCount = stops.filter(s => s.status === 'COMPLETED').length;
+  const noShowBookings = bookings.filter(b => b.status === 'NO_SHOW');
   const allStopsCompleted =
     stops.length === 0 || stops.every(s => s.status === 'COMPLETED' || s.status === 'SKIPPED');
 
@@ -585,23 +638,127 @@ export default function DriverTripDetailScreen() {
           </View>
         ) : null}
 
-        {/* SP3-P2-02 & SP3-P2-03: Active Trip GPS Broadcaster & Progress Card (when IN_PROGRESS) */}
+        {/* SP3-P2-02, SP3-P2-03 & ADD-03: Active Trip GPS Broadcaster & Progress Card (when IN_PROGRESS) */}
         {trip.status === 'IN_PROGRESS' ? (
           <View style={[styles.card, styles.liveGpsCard]}>
             <View style={styles.liveGpsHeader}>
-              <View style={styles.livePulseBadge}>
-                <View style={styles.livePulseDot} />
-                <Text style={styles.livePulseText}>ĐANG CHẠY · PHÁT GPS TRỰC TIẾP</Text>
+              <View
+                style={[
+                  styles.livePulseBadge,
+                  (gpsStatus === 'PERMISSION_DENIED' || gpsStatus === 'SERVICES_DISABLED') &&
+                    styles.livePulseBadgeWarn,
+                ]}
+              >
+                <View
+                  style={[
+                    styles.livePulseDot,
+                    (gpsStatus === 'PERMISSION_DENIED' || gpsStatus === 'SERVICES_DISABLED') && {
+                      backgroundColor: COLORS.rose,
+                    },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.livePulseText,
+                    (gpsStatus === 'PERMISSION_DENIED' || gpsStatus === 'SERVICES_DISABLED') && {
+                      color: '#991B1B',
+                    },
+                  ]}
+                >
+                  {gpsStatus === 'PERMISSION_DENIED' || gpsStatus === 'SERVICES_DISABLED'
+                    ? 'CẢNH BÁO · GPS ĐANG TẮT'
+                    : gpsMode === 'REAL'
+                      ? 'ĐANG CHẠY · PHÁT GPS THẬT'
+                      : 'ĐANG CHẠY · MÔ PHỎNG DEMO'}
+                </Text>
               </View>
               <Text style={styles.stopProgressBadge}>
                 {completedStopsCount}/{stops.length} điểm hoàn tất
               </Text>
             </View>
 
+            {/* ADD-03: Warning Banner when Location permission is denied or GPS Services disabled */}
+            {gpsMode === 'REAL' &&
+            (gpsStatus === 'PERMISSION_DENIED' ||
+              gpsStatus === 'SERVICES_DISABLED' ||
+              gpsStatus === 'ERROR') ? (
+              <View style={styles.gpsAlertBox}>
+                <Text style={styles.gpsAlertTitle}>
+                  {gpsStatus === 'SERVICES_DISABLED'
+                    ? '⚠ Dịch vụ GPS trên máy đang tắt'
+                    : gpsStatus === 'PERMISSION_DENIED'
+                      ? '⚠ Chưa cấp quyền truy cập vị trí'
+                      : '⚠ Không lấy được tín hiệu GPS'}
+                </Text>
+                <Text style={styles.gpsAlertDesc}>
+                  {gpsErrorMessage ||
+                    'Vui lòng bật GPS và cấp quyền vị trí để phát tọa độ thật cho hành khách.'}
+                </Text>
+                <View style={styles.gpsAlertActions}>
+                  <Pressable
+                    style={styles.gpsSettingsBtn}
+                    onPress={() => void openLocationSettings()}
+                    accessibilityRole="button"
+                    accessibilityLabel="Mở cài đặt vị trí thiết bị"
+                  >
+                    <Text style={styles.gpsSettingsBtnText}>⚙ Mở Cài đặt</Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.gpsRetryBtn}
+                    onPress={retryRealGps}
+                    accessibilityRole="button"
+                    accessibilityLabel="Thử kết nối lại GPS thật"
+                  >
+                    <Text style={styles.gpsRetryBtnText}>↻ Thử lại GPS</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+
+            {/* Mode Switcher: Real Device GPS vs Demo Simulation */}
+            <View style={styles.gpsModeRow}>
+              <Pressable
+                style={[
+                  styles.gpsModeChip,
+                  gpsMode === 'REAL' && styles.gpsModeChipActive,
+                ]}
+                onPress={() => setGpsMode('REAL')}
+                accessibilityRole="button"
+              >
+                <Text
+                  style={[
+                    styles.gpsModeChipText,
+                    gpsMode === 'REAL' && styles.gpsModeChipTextActive,
+                  ]}
+                >
+                  📡 GPS thật (Thiết bị)
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.gpsModeChip,
+                  gpsMode === 'SIMULATION' && styles.gpsModeChipSimActive,
+                ]}
+                onPress={() => setGpsMode('SIMULATION')}
+                accessibilityRole="button"
+              >
+                <Text
+                  style={[
+                    styles.gpsModeChipText,
+                    gpsMode === 'SIMULATION' && styles.gpsModeChipTextSimActive,
+                  ]}
+                >
+                  🧪 Mô phỏng (Demo)
+                </Text>
+              </Pressable>
+            </View>
+
             <Text style={styles.gpsCoordText}>
               {lastGpsInfo
-                ? `Vị trí gần nhất: (${lastGpsInfo.lat.toFixed(4)}, ${lastGpsInfo.lng.toFixed(4)}) · lúc ${lastGpsInfo.time}`
-                : 'Đang đồng bộ tọa độ GPS của xe lên máy chủ...'}
+                ? `${lastGpsInfo.source === 'REAL' ? 'GPS thật' : 'Mô phỏng'}: (${lastGpsInfo.lat.toFixed(4)}, ${lastGpsInfo.lng.toFixed(4)})${lastGpsInfo.speedKmh != null ? ` · ${Math.round(lastGpsInfo.speedKmh)} km/h` : ''}${lastGpsInfo.accuracyM != null ? ` · ±${lastGpsInfo.accuracyM}m` : ''} · lúc ${lastGpsInfo.time}`
+                : gpsMode === 'REAL'
+                  ? 'Đang lấy tín hiệu GPS thật từ thiết bị...'
+                  : 'Đang đồng bộ tọa độ mô phỏng lên máy chủ...'}
             </Text>
 
             <View style={styles.gpsActionRow}>
@@ -619,19 +776,26 @@ export default function DriverTripDetailScreen() {
                     autoGpsEnabled ? { color: '#065F46' } : { color: COLORS.slate600 },
                   ]}
                 >
-                  {autoGpsEnabled ? '● Tự động GPS (8s): BẬT' : '○ Tự động GPS: TẮT'}
+                  {autoGpsEnabled
+                    ? gpsMode === 'REAL'
+                      ? '● Tự động GPS (6s/20m): BẬT'
+                      : '● Tự động mô phỏng (8s): BẬT'
+                    : '○ Tự động phát GPS: TẮT'}
                 </Text>
               </Pressable>
 
               <Pressable
-                style={[styles.gpsSendNowBtn, actionLoading === 'GPS' && { opacity: 0.6 }]}
-                disabled={actionLoading != null}
-                onPress={() => transmitNextGpsSample(true)}
+                style={[
+                  styles.gpsSendNowBtn,
+                  (sendingGpsManual || actionLoading != null) && { opacity: 0.6 },
+                ]}
+                disabled={sendingGpsManual || actionLoading != null}
+                onPress={() => void sendGpsNow()}
                 accessibilityRole="button"
                 accessibilityLabel="Gửi vị trí GPS ngay"
               >
                 <Text style={styles.gpsSendNowText}>
-                  {actionLoading === 'GPS' ? 'Đang gửi...' : '📍 Gửi GPS ngay'}
+                  {sendingGpsManual ? 'Đang gửi...' : '📍 Gửi GPS ngay'}
                 </Text>
               </Pressable>
             </View>
@@ -792,6 +956,17 @@ export default function DriverTripDetailScreen() {
           </View>
         ) : null}
 
+        {/* ADD-02 (Figma DR-06 & DR-07): Interactive Optimized Route Map & External Navigation */}
+        {assignmentStatus !== 'REJECTED' && trip.status !== 'CANCELLED' ? (
+          <DriverRouteMapCard
+            origin={trip.origin}
+            destination={trip.destination}
+            tripStatus={trip.status}
+            stops={stops}
+            currentLocation={lastGpsInfo ? { lat: lastGpsInfo.lat, lng: lastGpsInfo.lng } : null}
+          />
+        ) : null}
+
         {/* SP3-P2-03: Ordered Trip Stops Execution Card (DR-05) */}
         <View style={styles.card}>
           <View style={styles.sectionHeaderRow}>
@@ -816,23 +991,28 @@ export default function DriverTripDetailScreen() {
               const isPickup = stop.stopType === 'PICKUP';
               const pickupDoneForThisBooking = isBookingPickupCompleted(stop.bookingId);
               const isBlockedDropoff = !isPickup && !pickupDoneForThisBooking;
-              const isBusy = actionLoading === `STOP-${stop.id}`;
+              const isBusy = actionLoading === `STOP-${stop.id}` || actionLoading === `NOSHOW-${stop.id}`;
+              const isSkipped = stop.status === 'SKIPPED';
 
               const statusLabel =
                 stop.status === 'COMPLETED'
                   ? isPickup
                     ? '✓ Đã đón khách'
                     : '✓ Đã trả khách'
-                  : stop.status === 'ARRIVED'
-                    ? '● Xe đã đến điểm'
-                    : '○ Chờ đến điểm';
+                  : isSkipped
+                    ? '⊘ Đã bỏ qua (Vắng mặt)'
+                    : stop.status === 'ARRIVED'
+                      ? '● Xe đã đến điểm'
+                      : '○ Chờ đến điểm';
 
               const statusColor =
                 stop.status === 'COMPLETED'
                   ? '#15803D'
-                  : stop.status === 'ARRIVED'
-                    ? '#B45309'
-                    : COLORS.slate500;
+                  : isSkipped
+                    ? COLORS.slate500
+                    : stop.status === 'ARRIVED'
+                      ? '#B45309'
+                      : COLORS.slate500;
 
               return (
                 <View
@@ -840,6 +1020,7 @@ export default function DriverTripDetailScreen() {
                   style={[
                     styles.stopCard,
                     stop.status === 'COMPLETED' && styles.stopCardCompleted,
+                    isSkipped && styles.stopCardSkipped,
                     stop.status === 'ARRIVED' && styles.stopCardArrived,
                   ]}
                 >
@@ -889,21 +1070,40 @@ export default function DriverTripDetailScreen() {
                       </Text>
                       <Text style={styles.stopBookingCode}>Mã vé: {stop.bookingCode}</Text>
                     </View>
-                    {stop.passengerPhone ? (
+                    <View style={styles.stopQuickActions}>
                       <Pressable
-                        onPress={() => Linking.openURL(`tel:${stop.passengerPhone}`)}
-                        style={styles.callPaxBtn}
+                        onPress={() =>
+                          void openExternalDirections({
+                            latitude: stop.latitude,
+                            longitude: stop.longitude,
+                            address: stop.address,
+                            label: `${isPickup ? 'Đón' : 'Trả'} ${stop.passengerName}`,
+                          })
+                        }
+                        style={styles.navStopBtn}
                         accessibilityRole="button"
-                        accessibilityLabel={`Gọi ${stop.passengerName}`}
+                        accessibilityLabel={`Chỉ đường tới điểm ${isPickup ? 'đón' : 'trả'} của ${stop.passengerName}`}
                       >
-                        <PhoneGlyph size={14} color={COLORS.emerald} />
-                        <Text style={styles.callPaxText}>{stop.passengerPhone}</Text>
+                        <Text style={styles.navStopText}>🧭 Chỉ đường</Text>
                       </Pressable>
-                    ) : null}
+                      {stop.passengerPhone ? (
+                        <Pressable
+                          onPress={() => Linking.openURL(`tel:${stop.passengerPhone}`)}
+                          style={styles.callPaxBtn}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Gọi ${stop.passengerName}`}
+                        >
+                          <PhoneGlyph size={14} color={COLORS.emerald} />
+                          <Text style={styles.callPaxText}>{stop.passengerPhone}</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
                   </View>
 
                   {/* Stop Transition Action Buttons when Trip is IN_PROGRESS */}
-                  {trip.status === 'IN_PROGRESS' && stop.status !== 'COMPLETED' ? (
+                  {trip.status === 'IN_PROGRESS' &&
+                  stop.status !== 'COMPLETED' &&
+                  stop.status !== 'SKIPPED' ? (
                     <View style={styles.stopActionArea}>
                       {isBlockedDropoff ? (
                         <View style={styles.blockedDropoffNote}>
@@ -949,12 +1149,53 @@ export default function DriverTripDetailScreen() {
                           )}
                         </Pressable>
                       ) : null}
+
+                      {/* ADD-01: Mark passenger NO_SHOW on PICKUP stop */}
+                      {isPickup && stop.bookingId != null ? (
+                        <Pressable
+                          style={[styles.noShowBtn, isBusy && { opacity: 0.6 }]}
+                          disabled={actionLoading != null}
+                          onPress={() => openNoShowModal(stop)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Đánh dấu khách ${stop.passengerName} vắng mặt`}
+                        >
+                          <Text style={styles.noShowBtnText}>
+                            ✕ Khách vắng mặt (NO_SHOW)
+                          </Text>
+                        </Pressable>
+                      ) : null}
                     </View>
                   ) : null}
                 </View>
               );
             })
           )}
+
+          {/* ADD-01: Summary of bookings marked NO_SHOW (skipped stops) */}
+          {noShowBookings.length > 0 ? (
+            <View style={styles.noShowSummaryBox}>
+              <Text style={styles.noShowSummaryTitle}>
+                KHÁCH VẮNG MẶT — ĐÃ BỎ QUA ĐIỂM DỪNG ({noShowBookings.length})
+              </Text>
+              <View style={{ gap: 8, marginTop: 8 }}>
+                {noShowBookings.map(b => (
+                  <View key={b.id} style={styles.noShowSummaryRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.noShowSummaryName}>
+                        {b.passengerName} · {b.seatCount} ghế ({b.bookingCode})
+                      </Text>
+                      <Text style={styles.noShowSummaryReason} numberOfLines={2}>
+                        {b.cancelReason || 'Khách vắng mặt tại điểm đón'}
+                      </Text>
+                    </View>
+                    <View style={styles.noShowPill}>
+                      <Text style={styles.noShowPillText}>NO_SHOW</Text>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : null}
         </View>
 
         {/* Route timeline card */}
@@ -1092,8 +1333,10 @@ export default function DriverTripDetailScreen() {
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>Hoàn thành chuyến đi?</Text>
             <Text style={styles.modalDesc}>
-              Tất cả {stops.length} điểm đón/trả khách đã hoàn tất. Bạn xác nhận kết thúc chuyến đi{' '}
-              {trip.origin} → {trip.destination}?
+              {stops.length > 0
+                ? `Tất cả ${stops.length} điểm đón/trả khách đã hoàn tất.`
+                : 'Tất cả điểm đón/trả còn hiệu lực đã được xử lý.'}{' '}
+              Bạn xác nhận kết thúc chuyến đi {trip.origin} → {trip.destination}?
             </Text>
             <View style={styles.modalActions}>
               <Pressable
@@ -1114,6 +1357,95 @@ export default function DriverTripDetailScreen() {
                   <ActivityIndicator color="#ffffff" size="small" />
                 ) : (
                   <Text style={styles.modalConfirmText}>Hoàn thành chuyến</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ADD-01: Confirm Passenger NO_SHOW Modal */}
+      <Modal
+        visible={noShowStopTarget !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setNoShowStopTarget(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Xác nhận khách vắng mặt (NO_SHOW)?</Text>
+            <Text style={styles.modalDesc}>
+              Hành khách{' '}
+              <Text style={{ fontWeight: '800', color: COLORS.slate900 }}>
+                {noShowStopTarget?.passengerName}
+              </Text>{' '}
+              ({noShowStopTarget?.seatCount} ghế · {noShowStopTarget?.bookingCode}) sẽ được đánh dấu
+              vắng mặt. Cả điểm đón và điểm trả của khách sẽ tự động bỏ qua và hoàn ghế trống về
+              chuyến xe.
+            </Text>
+
+            <View style={{ gap: 8, marginBottom: 14 }}>
+              {NO_SHOW_REASONS.map(reasonOption => {
+                const selected = noShowReason === reasonOption;
+                return (
+                  <Pressable
+                    key={reasonOption}
+                    style={[
+                      styles.reasonOptionBtn,
+                      selected && styles.reasonOptionBtnSelected,
+                    ]}
+                    onPress={() => setNoShowReason(reasonOption)}
+                    accessibilityRole="button"
+                  >
+                    <View
+                      style={[
+                        styles.reasonRadio,
+                        selected && styles.reasonRadioSelected,
+                      ]}
+                    />
+                    <Text
+                      style={[
+                        styles.reasonOptionText,
+                        selected && { color: COLORS.rose, fontWeight: '800' },
+                      ]}
+                    >
+                      {reasonOption}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+
+              {noShowReason === 'Lý do khác' ? (
+                <TextInput
+                  value={noShowCustomReason}
+                  onChangeText={setNoShowCustomReason}
+                  maxLength={250}
+                  placeholder="Nhập ghi chú ngắn gọn..."
+                  placeholderTextColor={COLORS.slate400}
+                  style={styles.reasonInput}
+                />
+              ) : null}
+            </View>
+
+            <View style={styles.modalActions}>
+              <Pressable
+                style={styles.modalCancelBtn}
+                disabled={actionLoading != null}
+                onPress={() => setNoShowStopTarget(null)}
+                accessibilityRole="button"
+              >
+                <Text style={styles.modalCancelText}>Quay lại</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.modalConfirmBtn, { backgroundColor: COLORS.rose }]}
+                disabled={actionLoading != null}
+                onPress={handleConfirmNoShow}
+                accessibilityRole="button"
+              >
+                {actionLoading === `NOSHOW-${noShowStopTarget?.id}` ? (
+                  <ActivityIndicator color="#ffffff" size="small" />
+                ) : (
+                  <Text style={styles.modalConfirmText}>Xác nhận vắng mặt</Text>
                 )}
               </Pressable>
             </View>
@@ -1532,6 +1864,97 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 999,
   },
+  livePulseBadgeWarn: {
+    backgroundColor: '#FEE2E2',
+  },
+  gpsAlertBox: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1.5,
+    borderColor: '#FCA5A5',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 10,
+  },
+  gpsAlertTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#991B1B',
+    marginBottom: 4,
+  },
+  gpsAlertDesc: {
+    fontSize: 12,
+    color: '#7F1D1D',
+    lineHeight: 17,
+    marginBottom: 10,
+  },
+  gpsAlertActions: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  gpsSettingsBtn: {
+    flex: 1,
+    backgroundColor: COLORS.rose,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    alignItems: 'center',
+  },
+  gpsSettingsBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  gpsRetryBtn: {
+    flex: 1,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    alignItems: 'center',
+  },
+  gpsRetryBtnText: {
+    color: '#991B1B',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  gpsModeRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 8,
+  },
+  gpsModeChip: {
+    flex: 1,
+    paddingVertical: 7,
+    paddingHorizontal: 8,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+  },
+  gpsModeChipActive: {
+    borderColor: COLORS.primary,
+    backgroundColor: '#DBEAFE',
+  },
+  gpsModeChipSimActive: {
+    borderColor: '#D97706',
+    backgroundColor: '#FEF3C7',
+  },
+  gpsModeChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.slate600,
+  },
+  gpsModeChipTextActive: {
+    color: '#1E40AF',
+    fontWeight: '800',
+  },
+  gpsModeChipTextSimActive: {
+    color: '#92400E',
+    fontWeight: '800',
+  },
   livePulseDot: {
     width: 8,
     height: 8,
@@ -1657,6 +2080,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#F0FDF4',
     opacity: 0.9,
   },
+  stopCardSkipped: {
+    borderColor: COLORS.slate200,
+    backgroundColor: COLORS.slate50,
+    opacity: 0.78,
+  },
   stopTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1726,6 +2154,26 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: COLORS.slate500,
   },
+  stopQuickActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+  },
+  navStopBtn: {
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  navStopText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.primary,
+  },
   callPaxBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1787,6 +2235,104 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#92400E',
     fontWeight: '600',
+  },
+  noShowBtn: {
+    marginTop: 8,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: '#FECACA',
+    backgroundColor: '#FFF1F2',
+    alignItems: 'center',
+  },
+  noShowBtnText: {
+    color: COLORS.rose,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  noShowSummaryBox: {
+    marginTop: 10,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.slate100,
+  },
+  noShowSummaryTitle: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.slate500,
+    letterSpacing: 0.6,
+  },
+  noShowSummaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: COLORS.slate50,
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+  },
+  noShowSummaryName: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.slate700,
+  },
+  noShowSummaryReason: {
+    fontSize: 11,
+    color: COLORS.slate500,
+    marginTop: 2,
+  },
+  noShowPill: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  noShowPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#991B1B',
+  },
+  reasonOptionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    backgroundColor: '#ffffff',
+  },
+  reasonOptionBtnSelected: {
+    borderColor: COLORS.rose,
+    backgroundColor: '#FFF1F2',
+  },
+  reasonRadio: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: COLORS.slate400,
+  },
+  reasonRadioSelected: {
+    borderColor: COLORS.rose,
+    backgroundColor: COLORS.rose,
+  },
+  reasonOptionText: {
+    fontSize: 13,
+    color: COLORS.slate700,
+    fontWeight: '600',
+    flex: 1,
+  },
+  reasonInput: {
+    borderWidth: 1.5,
+    borderColor: COLORS.slate200,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 13,
+    color: COLORS.slate900,
   },
 
   timeline: { flexDirection: 'row', gap: 14 },

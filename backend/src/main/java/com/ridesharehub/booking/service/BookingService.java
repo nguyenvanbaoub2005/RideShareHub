@@ -18,8 +18,12 @@ import com.ridesharehub.rating.entity.Rating;
 import com.ridesharehub.rating.repository.RatingRepository;
 import com.ridesharehub.security.AuthPrincipal;
 import com.ridesharehub.trip.entity.Trip;
+import com.ridesharehub.trip.entity.TripStop;
 import com.ridesharehub.trip.enums.TripStatus;
+import com.ridesharehub.trip.enums.TripStopStatus;
 import com.ridesharehub.trip.repository.TripRepository;
+import com.ridesharehub.trip.repository.TripStopRepository;
+import com.ridesharehub.trip.service.TripExecutionService;
 import com.ridesharehub.trip.service.TripSearchService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -58,6 +62,8 @@ public class BookingService {
     private final TripSearchService tripSearchService;
     private final CompanyRepository companyRepository;
     private final RatingRepository ratingRepository;
+    private final TripStopRepository tripStopRepository;
+    private final TripExecutionService tripExecutionService;
     private final NotificationService notificationService;
     private final boolean autoConfirm;
     private final long bookCutoffMinutes;
@@ -71,6 +77,8 @@ public class BookingService {
             TripSearchService tripSearchService,
             CompanyRepository companyRepository,
             RatingRepository ratingRepository,
+            TripStopRepository tripStopRepository,
+            TripExecutionService tripExecutionService,
             NotificationService notificationService,
             @Value("${booking.policy.auto-confirm:true}") boolean autoConfirm,
             @Value("${booking.policy.book-cutoff-minutes:15}") long bookCutoffMinutes,
@@ -81,6 +89,8 @@ public class BookingService {
         this.tripSearchService = tripSearchService;
         this.companyRepository = companyRepository;
         this.ratingRepository = ratingRepository;
+        this.tripStopRepository = tripStopRepository;
+        this.tripExecutionService = tripExecutionService;
         this.notificationService = notificationService;
         this.autoConfirm = autoConfirm;
         this.bookCutoffMinutes = Math.max(0L, bookCutoffMinutes);
@@ -94,11 +104,29 @@ public class BookingService {
             TripSearchService tripSearchService,
             CompanyRepository companyRepository,
             RatingRepository ratingRepository,
+            TripStopRepository tripStopRepository,
+            TripExecutionService tripExecutionService,
             boolean autoConfirm,
             long bookCutoffMinutes,
             long cancelCutoffMinutes) {
         this(bookingRepository, tripRepository, userRepository, tripSearchService,
-                companyRepository, ratingRepository, null, autoConfirm, bookCutoffMinutes, cancelCutoffMinutes);
+                companyRepository, ratingRepository, tripStopRepository, tripExecutionService, null,
+                autoConfirm, bookCutoffMinutes, cancelCutoffMinutes);
+    }
+
+    public BookingService(
+            BookingRepository bookingRepository,
+            TripRepository tripRepository,
+            UserRepository userRepository,
+            TripSearchService tripSearchService,
+            CompanyRepository companyRepository,
+            RatingRepository ratingRepository,
+            boolean autoConfirm,
+            long bookCutoffMinutes,
+            long cancelCutoffMinutes) {
+        this(bookingRepository, tripRepository, userRepository, tripSearchService,
+                companyRepository, ratingRepository, null, null, null,
+                autoConfirm, bookCutoffMinutes, cancelCutoffMinutes);
     }
 
     public BookingService(
@@ -111,7 +139,8 @@ public class BookingService {
             long bookCutoffMinutes,
             long cancelCutoffMinutes) {
         this(bookingRepository, tripRepository, userRepository, tripSearchService,
-                companyRepository, null, null, autoConfirm, bookCutoffMinutes, cancelCutoffMinutes);
+                companyRepository, null, null, null, null,
+                autoConfirm, bookCutoffMinutes, cancelCutoffMinutes);
     }
 
     public BookingService(
@@ -123,7 +152,8 @@ public class BookingService {
             boolean autoConfirm,
             long cancelCutoffMinutes) {
         this(bookingRepository, tripRepository, userRepository, tripSearchService,
-                companyRepository, null, null, autoConfirm, 15L, cancelCutoffMinutes);
+                companyRepository, null, null, null, null,
+                autoConfirm, 15L, cancelCutoffMinutes);
     }
 
     public BookingService(
@@ -134,7 +164,8 @@ public class BookingService {
             CompanyRepository companyRepository,
             boolean autoConfirm) {
         this(bookingRepository, tripRepository, userRepository, tripSearchService,
-                companyRepository, null, null, autoConfirm, 15L, 30L);
+                companyRepository, null, null, null, null,
+                autoConfirm, 15L, 30L);
     }
 
     public BookingService(
@@ -144,7 +175,8 @@ public class BookingService {
             TripSearchService tripSearchService,
             boolean autoConfirm) {
         this(bookingRepository, tripRepository, userRepository, tripSearchService,
-                null, null, null, autoConfirm, 15L, 30L);
+                null, null, null, null, null,
+                autoConfirm, 15L, 30L);
     }
 
     public BookingService(
@@ -382,6 +414,7 @@ public class BookingService {
         String reason = req != null ? req.reason() : null;
         booking.cancel(reason);
         trip.releaseSeats(booking.getSeatCount());
+        skipStopsForBooking(booking.getId());
 
         tripRepository.save(trip);
         Booking saved = bookingRepository.save(booking);
@@ -433,7 +466,8 @@ public class BookingService {
 
     /**
      * POST /api/v1/bookings/{bookingId}/no-show
-     * Marks a booking as NO_SHOW and releases its seats once.
+     * Marks a booking as NO_SHOW, skips its PICKUP/DROPOFF TripStops, releases its seats once,
+     * and notifies live tracking subscribers.
      */
     public BookingResponse markNoShow(
             Long bookingId,
@@ -447,6 +481,16 @@ public class BookingService {
         Trip trip = tripRepository.findByIdForUpdate(booking.getTrip().getId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Trip not found"));
 
+        if (trip.getStatus() == TripStatus.COMPLETED || trip.getStatus() == TripStatus.CANCELLED) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Không thể đánh dấu vắng mặt khi chuyến đi đã kết thúc hoặc đã hủy");
+        }
+        if (principal.role() == UserRole.DRIVER && trip.getStatus() != TripStatus.IN_PROGRESS) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Tài xế chỉ có thể đánh dấu khách vắng mặt khi chuyến đang chạy (IN_PROGRESS)");
+        }
         if (booking.getStatus() != BookingStatus.PENDING
                 && booking.getStatus() != BookingStatus.CONFIRMED) {
             throw new ResponseStatusException(
@@ -457,9 +501,13 @@ public class BookingService {
         String reason = req != null ? req.reason() : null;
         booking.markNoShow(reason);
         trip.releaseSeats(booking.getSeatCount());
+        skipStopsForBooking(booking.getId());
 
         tripRepository.save(trip);
         Booking saved = bookingRepository.save(booking);
+        if (tripExecutionService != null) {
+            tripExecutionService.broadcastBookingNoShow(trip);
+        }
         if (notificationService != null) {
             String routeLabel = trip.getRoute().getOrigin() + " → " + trip.getRoute().getDestination();
             notificationService.notifyUser(
@@ -473,6 +521,20 @@ public class BookingService {
                     NotificationTarget.BOOKING_DETAIL);
         }
         return BookingResponse.from(saved);
+    }
+
+    private void skipStopsForBooking(Long bookingId) {
+        if (tripStopRepository == null || bookingId == null) {
+            return;
+        }
+        List<TripStop> stops = tripStopRepository.findAllByBooking_Id(bookingId);
+        for (TripStop stop : stops) {
+            if (stop.getStatus() != TripStopStatus.COMPLETED
+                    && stop.getStatus() != TripStopStatus.SKIPPED) {
+                stop.markSkipped();
+                tripStopRepository.save(stop);
+            }
+        }
     }
 
     // ================================================================== Helpers
@@ -530,10 +592,12 @@ public class BookingService {
 
     private static void requireTripOperatorOrAdmin(Trip trip, AuthPrincipal principal) {
         boolean isCompanyOwner = trip.getCompany().getOwner().getId().equals(principal.userId());
-        boolean isDriverRole = principal.role() == UserRole.DRIVER;
+        boolean isAssignedDriver = principal.role() == UserRole.DRIVER
+                && (trip.getDriver().getUserId() == null
+                        || trip.getDriver().getUserId().equals(principal.userId()));
         boolean isAdmin = principal.role() == UserRole.ADMIN;
 
-        if (!isCompanyOwner && !isDriverRole && !isAdmin) {
+        if (!isCompanyOwner && !isAssignedDriver && !isAdmin) {
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN, "Access denied to this trip's bookings");
         }
