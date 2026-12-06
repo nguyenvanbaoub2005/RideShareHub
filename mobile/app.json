@@ -1,1 +1,21 @@
-{"expo":{"name":"RideShareHub","slug":"ridesharehub","version":"0.0.1","orientation":"portrait","scheme":"ridesharehub","plugins":["expo-router"],"experiments":{"typedRoutes":true}}}
+{
+  "expo": {
+    "name": "RideShareHub",
+    "slug": "ridesharehub",
+    "version": "0.0.1",
+    "orientation": "portrait",
+    "scheme": "ridesharehub",
+    "plugins": [
+      "expo-router",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "RideShareHub cần quyền vị trí để phát GPS trực tiếp của tài xế trong suốt chuyến đi và giúp hành khách chọn điểm đón/trả chính xác."
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

@@ -9,7 +9,7 @@
  */
 
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -34,7 +34,6 @@ import {
   markBookingNoShow,
   rejectDriverTrip,
   reportDriverTripIncident,
-  sendDriverLocation,
   startDriverTrip,
   updateDriverStopStatus,
   type BookingRecord,
@@ -59,6 +58,7 @@ import {
   DriverRouteMapCard,
   openExternalDirections,
 } from '../../../src/components/DriverRouteMapCard';
+import { useDriverGpsTracker } from '../../../src/hooks/useDriverGpsTracker';
 import { CARD_SHADOW, COLORS, PRIMARY_SHADOW } from '../../../src/theme/tokens';
 
 function formatTime(iso: string): string {
@@ -155,15 +155,6 @@ export default function DriverTripDetailScreen() {
   const [incidentTried, setIncidentTried] = useState(false);
   const [incidentConfirmStep, setIncidentConfirmStep] = useState(false);
   const [incidentSentSuccess, setIncidentSentSuccess] = useState<TripIncidentRecord | null>(null);
-
-  // GPS simulation / periodic ingestion state while IN_PROGRESS
-  const [autoGpsEnabled, setAutoGpsEnabled] = useState(true);
-  const [lastGpsInfo, setLastGpsInfo] = useState<{
-    lat: number;
-    lng: number;
-    time: string;
-  } | null>(null);
-  const gpsStepRef = useRef(0);
 
   const loadAll = useCallback(async (isPull = false) => {
     if (!session?.accessToken || !numericTripId) return;
@@ -266,59 +257,28 @@ export default function DriverTripDetailScreen() {
     return interpolated;
   }, [stops, trip?.origin, trip?.destination]);
 
-  const transmitNextGpsSample = useCallback(
-    async (manual = false) => {
-      if (!session?.accessToken || !numericTripId || routeWaypoints.length === 0) return;
-      if (manual) setActionLoading('GPS');
-      try {
-        // Target next pending/arrived stop if available, otherwise step through waypoints
-        const nextStop = stops.find(s => s.status !== 'COMPLETED' && s.status !== 'SKIPPED');
-        const idx = gpsStepRef.current % routeWaypoints.length;
-        gpsStepRef.current += 1;
-        let wp = routeWaypoints[idx];
-        if (nextStop?.status === 'ARRIVED' && nextStop.latitude != null && nextStop.longitude != null) {
-          wp = { lat: Number(nextStop.latitude), lng: Number(nextStop.longitude) };
-        }
-        await sendDriverLocation(session.accessToken, numericTripId, {
-          latitude: wp.lat,
-          longitude: wp.lng,
-          heading: 32,
-          speedKmh: nextStop?.status === 'ARRIVED' ? 0 : 42,
-        });
-        setLastGpsInfo({
-          lat: wp.lat,
-          lng: wp.lng,
-          time: new Date().toLocaleTimeString('vi-VN'),
-        });
-        if (manual) {
-          setFeedbackBanner({
-            type: 'success',
-            text: `Đã gửi vị trí GPS (${wp.lat.toFixed(4)}, ${wp.lng.toFixed(4)}) lên hệ thống Realtime.`,
-          });
-        }
-      } catch (err: unknown) {
-        if (manual) {
-          setFeedbackBanner({
-            type: 'error',
-            text: err instanceof Error ? err.message : 'Không thể gửi vị trí GPS',
-          });
-        }
-      } finally {
-        if (manual) setActionLoading(null);
-      }
-    },
-    [session?.accessToken, numericTripId, routeWaypoints, stops],
-  );
-
-  // Automatic periodic GPS broadcast every 8s while trip is IN_PROGRESS and autoGpsEnabled is true
-  useEffect(() => {
-    if (trip?.status !== 'IN_PROGRESS' || !autoGpsEnabled) return;
-    transmitNextGpsSample(false);
-    const timer = setInterval(() => {
-      transmitNextGpsSample(false);
-    }, 8000);
-    return () => clearInterval(timer);
-  }, [trip?.status, autoGpsEnabled, transmitNextGpsSample]);
+  // ADD-03: Real device GPS broadcaster (`expo-location`) with permission alerts & optional demo simulation
+  const {
+    gpsMode,
+    setGpsMode,
+    autoGpsEnabled,
+    setAutoGpsEnabled,
+    gpsStatus,
+    gpsErrorMessage,
+    lastGpsInfo,
+    sendingManual: sendingGpsManual,
+    ensureLocationReady,
+    sendGpsNow,
+    retryRealGps,
+    openSettings: openLocationSettings,
+  } = useDriverGpsTracker({
+    accessToken: session?.accessToken,
+    tripId: numericTripId,
+    isTripInProgress: trip?.status === 'IN_PROGRESS',
+    stops,
+    routeWaypoints,
+    onManualFeedback: setFeedbackBanner,
+  });
 
   // SP3-P2-01b & SP3-P2-05: Execute Accept or Reject after user confirms in dialog
   async function handleConfirmAssignmentDecision() {
@@ -352,8 +312,8 @@ export default function DriverTripDetailScreen() {
     }
   }
 
-  // SP3-P2-01: Start Trip
-  async function handleStartTrip() {
+  // SP3-P2-01 & ADD-03: Start Trip (requests location permission upfront when using Real GPS)
+  async function executeStartTrip(modeUsed: 'REAL' | 'SIMULATION') {
     if (!session?.accessToken || !numericTripId) return;
     setActionLoading('START');
     setFeedbackBanner(null);
@@ -362,7 +322,10 @@ export default function DriverTripDetailScreen() {
       setTrip(updated);
       setFeedbackBanner({
         type: 'success',
-        text: 'Đã bắt đầu hành trình! Hệ thống đang phát GPS trực tiếp và mở danh sách điểm đón/trả.',
+        text:
+          modeUsed === 'REAL'
+            ? 'Đã bắt đầu hành trình! Hệ thống đang phát GPS thật từ thiết bị và mở danh sách điểm đón/trả.'
+            : 'Đã bắt đầu hành trình (chế độ mô phỏng GPS cho demo) và mở danh sách điểm đón/trả.',
       });
       await loadAll();
     } catch (err: unknown) {
@@ -373,6 +336,39 @@ export default function DriverTripDetailScreen() {
     } finally {
       setActionLoading(null);
     }
+  }
+
+  async function handleStartTrip() {
+    if (!session?.accessToken || !numericTripId) return;
+    if (gpsMode === 'REAL') {
+      const readyState = await ensureLocationReady();
+      if (readyState === 'SERVICES_DISABLED' || readyState === 'PERMISSION_DENIED') {
+        const title =
+          readyState === 'SERVICES_DISABLED'
+            ? 'GPS trên thiết bị đang tắt'
+            : 'Chưa cấp quyền vị trí GPS';
+        const message =
+          readyState === 'SERVICES_DISABLED'
+            ? 'Hãy bật Dịch vụ vị trí (GPS) để hành khách theo dõi xe trực tiếp, hoặc chuyển sang chế độ Mô phỏng để chạy thử.'
+            : 'RideShareHub cần quyền truy cập vị trí để phát GPS thật của xe. Bạn có thể mở Cài đặt để bật quyền hoặc dùng chế độ Mô phỏng.';
+        Alert.alert(title, message, [
+          { text: 'Hủy', style: 'cancel' },
+          {
+            text: 'Dùng mô phỏng & Bắt đầu',
+            onPress: () => {
+              setGpsMode('SIMULATION');
+              void executeStartTrip('SIMULATION');
+            },
+          },
+          {
+            text: 'Mở Cài đặt',
+            onPress: () => void openLocationSettings(),
+          },
+        ]);
+        return;
+      }
+    }
+    await executeStartTrip(gpsMode);
   }
 
   // SP3-P2-01: Stop status transition (ARRIVED -> PICKED_UP / DROPPED_OFF)
@@ -642,23 +638,127 @@ export default function DriverTripDetailScreen() {
           </View>
         ) : null}
 
-        {/* SP3-P2-02 & SP3-P2-03: Active Trip GPS Broadcaster & Progress Card (when IN_PROGRESS) */}
+        {/* SP3-P2-02, SP3-P2-03 & ADD-03: Active Trip GPS Broadcaster & Progress Card (when IN_PROGRESS) */}
         {trip.status === 'IN_PROGRESS' ? (
           <View style={[styles.card, styles.liveGpsCard]}>
             <View style={styles.liveGpsHeader}>
-              <View style={styles.livePulseBadge}>
-                <View style={styles.livePulseDot} />
-                <Text style={styles.livePulseText}>ĐANG CHẠY · PHÁT GPS TRỰC TIẾP</Text>
+              <View
+                style={[
+                  styles.livePulseBadge,
+                  (gpsStatus === 'PERMISSION_DENIED' || gpsStatus === 'SERVICES_DISABLED') &&
+                    styles.livePulseBadgeWarn,
+                ]}
+              >
+                <View
+                  style={[
+                    styles.livePulseDot,
+                    (gpsStatus === 'PERMISSION_DENIED' || gpsStatus === 'SERVICES_DISABLED') && {
+                      backgroundColor: COLORS.rose,
+                    },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.livePulseText,
+                    (gpsStatus === 'PERMISSION_DENIED' || gpsStatus === 'SERVICES_DISABLED') && {
+                      color: '#991B1B',
+                    },
+                  ]}
+                >
+                  {gpsStatus === 'PERMISSION_DENIED' || gpsStatus === 'SERVICES_DISABLED'
+                    ? 'CẢNH BÁO · GPS ĐANG TẮT'
+                    : gpsMode === 'REAL'
+                      ? 'ĐANG CHẠY · PHÁT GPS THẬT'
+                      : 'ĐANG CHẠY · MÔ PHỎNG DEMO'}
+                </Text>
               </View>
               <Text style={styles.stopProgressBadge}>
                 {completedStopsCount}/{stops.length} điểm hoàn tất
               </Text>
             </View>
 
+            {/* ADD-03: Warning Banner when Location permission is denied or GPS Services disabled */}
+            {gpsMode === 'REAL' &&
+            (gpsStatus === 'PERMISSION_DENIED' ||
+              gpsStatus === 'SERVICES_DISABLED' ||
+              gpsStatus === 'ERROR') ? (
+              <View style={styles.gpsAlertBox}>
+                <Text style={styles.gpsAlertTitle}>
+                  {gpsStatus === 'SERVICES_DISABLED'
+                    ? '⚠ Dịch vụ GPS trên máy đang tắt'
+                    : gpsStatus === 'PERMISSION_DENIED'
+                      ? '⚠ Chưa cấp quyền truy cập vị trí'
+                      : '⚠ Không lấy được tín hiệu GPS'}
+                </Text>
+                <Text style={styles.gpsAlertDesc}>
+                  {gpsErrorMessage ||
+                    'Vui lòng bật GPS và cấp quyền vị trí để phát tọa độ thật cho hành khách.'}
+                </Text>
+                <View style={styles.gpsAlertActions}>
+                  <Pressable
+                    style={styles.gpsSettingsBtn}
+                    onPress={() => void openLocationSettings()}
+                    accessibilityRole="button"
+                    accessibilityLabel="Mở cài đặt vị trí thiết bị"
+                  >
+                    <Text style={styles.gpsSettingsBtnText}>⚙ Mở Cài đặt</Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.gpsRetryBtn}
+                    onPress={retryRealGps}
+                    accessibilityRole="button"
+                    accessibilityLabel="Thử kết nối lại GPS thật"
+                  >
+                    <Text style={styles.gpsRetryBtnText}>↻ Thử lại GPS</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+
+            {/* Mode Switcher: Real Device GPS vs Demo Simulation */}
+            <View style={styles.gpsModeRow}>
+              <Pressable
+                style={[
+                  styles.gpsModeChip,
+                  gpsMode === 'REAL' && styles.gpsModeChipActive,
+                ]}
+                onPress={() => setGpsMode('REAL')}
+                accessibilityRole="button"
+              >
+                <Text
+                  style={[
+                    styles.gpsModeChipText,
+                    gpsMode === 'REAL' && styles.gpsModeChipTextActive,
+                  ]}
+                >
+                  📡 GPS thật (Thiết bị)
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.gpsModeChip,
+                  gpsMode === 'SIMULATION' && styles.gpsModeChipSimActive,
+                ]}
+                onPress={() => setGpsMode('SIMULATION')}
+                accessibilityRole="button"
+              >
+                <Text
+                  style={[
+                    styles.gpsModeChipText,
+                    gpsMode === 'SIMULATION' && styles.gpsModeChipTextSimActive,
+                  ]}
+                >
+                  🧪 Mô phỏng (Demo)
+                </Text>
+              </Pressable>
+            </View>
+
             <Text style={styles.gpsCoordText}>
               {lastGpsInfo
-                ? `Vị trí gần nhất: (${lastGpsInfo.lat.toFixed(4)}, ${lastGpsInfo.lng.toFixed(4)}) · lúc ${lastGpsInfo.time}`
-                : 'Đang đồng bộ tọa độ GPS của xe lên máy chủ...'}
+                ? `${lastGpsInfo.source === 'REAL' ? 'GPS thật' : 'Mô phỏng'}: (${lastGpsInfo.lat.toFixed(4)}, ${lastGpsInfo.lng.toFixed(4)})${lastGpsInfo.speedKmh != null ? ` · ${Math.round(lastGpsInfo.speedKmh)} km/h` : ''}${lastGpsInfo.accuracyM != null ? ` · ±${lastGpsInfo.accuracyM}m` : ''} · lúc ${lastGpsInfo.time}`
+                : gpsMode === 'REAL'
+                  ? 'Đang lấy tín hiệu GPS thật từ thiết bị...'
+                  : 'Đang đồng bộ tọa độ mô phỏng lên máy chủ...'}
             </Text>
 
             <View style={styles.gpsActionRow}>
@@ -676,19 +776,26 @@ export default function DriverTripDetailScreen() {
                     autoGpsEnabled ? { color: '#065F46' } : { color: COLORS.slate600 },
                   ]}
                 >
-                  {autoGpsEnabled ? '● Tự động GPS (8s): BẬT' : '○ Tự động GPS: TẮT'}
+                  {autoGpsEnabled
+                    ? gpsMode === 'REAL'
+                      ? '● Tự động GPS (6s/20m): BẬT'
+                      : '● Tự động mô phỏng (8s): BẬT'
+                    : '○ Tự động phát GPS: TẮT'}
                 </Text>
               </Pressable>
 
               <Pressable
-                style={[styles.gpsSendNowBtn, actionLoading === 'GPS' && { opacity: 0.6 }]}
-                disabled={actionLoading != null}
-                onPress={() => transmitNextGpsSample(true)}
+                style={[
+                  styles.gpsSendNowBtn,
+                  (sendingGpsManual || actionLoading != null) && { opacity: 0.6 },
+                ]}
+                disabled={sendingGpsManual || actionLoading != null}
+                onPress={() => void sendGpsNow()}
                 accessibilityRole="button"
                 accessibilityLabel="Gửi vị trí GPS ngay"
               >
                 <Text style={styles.gpsSendNowText}>
-                  {actionLoading === 'GPS' ? 'Đang gửi...' : '📍 Gửi GPS ngay'}
+                  {sendingGpsManual ? 'Đang gửi...' : '📍 Gửi GPS ngay'}
                 </Text>
               </Pressable>
             </View>
@@ -1756,6 +1863,97 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 999,
+  },
+  livePulseBadgeWarn: {
+    backgroundColor: '#FEE2E2',
+  },
+  gpsAlertBox: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1.5,
+    borderColor: '#FCA5A5',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 10,
+  },
+  gpsAlertTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#991B1B',
+    marginBottom: 4,
+  },
+  gpsAlertDesc: {
+    fontSize: 12,
+    color: '#7F1D1D',
+    lineHeight: 17,
+    marginBottom: 10,
+  },
+  gpsAlertActions: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  gpsSettingsBtn: {
+    flex: 1,
+    backgroundColor: COLORS.rose,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    alignItems: 'center',
+  },
+  gpsSettingsBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  gpsRetryBtn: {
+    flex: 1,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    alignItems: 'center',
+  },
+  gpsRetryBtnText: {
+    color: '#991B1B',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  gpsModeRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 8,
+  },
+  gpsModeChip: {
+    flex: 1,
+    paddingVertical: 7,
+    paddingHorizontal: 8,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: COLORS.slate200,
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+  },
+  gpsModeChipActive: {
+    borderColor: COLORS.primary,
+    backgroundColor: '#DBEAFE',
+  },
+  gpsModeChipSimActive: {
+    borderColor: '#D97706',
+    backgroundColor: '#FEF3C7',
+  },
+  gpsModeChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.slate600,
+  },
+  gpsModeChipTextActive: {
+    color: '#1E40AF',
+    fontWeight: '800',
+  },
+  gpsModeChipTextSimActive: {
+    color: '#92400E',
+    fontWeight: '800',
   },
   livePulseDot: {
     width: 8,
