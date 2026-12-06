@@ -5,6 +5,7 @@ import com.ridesharehub.driver.dto.DriverResponse;
 import com.ridesharehub.driver.dto.DriverStatusRequest;
 import com.ridesharehub.security.AuthPrincipal;
 import com.ridesharehub.trip.dto.DriverLocationUpdateRequest;
+import com.ridesharehub.trip.dto.RejectTripRequest;
 import com.ridesharehub.trip.dto.StopStatusUpdateRequest;
 import com.ridesharehub.trip.dto.TripLiveSnapshotResponse;
 import com.ridesharehub.trip.dto.TripResponse;
@@ -74,8 +75,9 @@ public class DriverTripController {
     @PreAuthorize("hasRole('DRIVER')")
     public ResponseEntity<ApiResponse<TripResponse>> rejectTrip(
             @PathVariable Long tripId,
+            @Valid @RequestBody(required = false) RejectTripRequest req,
             @AuthenticationPrincipal AuthPrincipal principal) {
-        return ResponseEntity.ok(ApiResponse.success(tripExecutionService.rejectTrip(tripId, principal)));
+        return ResponseEntity.ok(ApiResponse.success(tripExecutionService.rejectTrip(tripId, req, principal)));
     }
 
     @PostMapping("/trips/{tripId}/start")

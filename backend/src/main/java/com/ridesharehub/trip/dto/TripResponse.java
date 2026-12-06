@@ -27,7 +27,36 @@ public record TripResponse(
         String note,
         TripStatus status,
         String assignmentStatus,
+        String rejectionReason,
         Instant createdAt) {
+
+    public TripResponse(
+            Long id,
+            Long routeId,
+            String routeName,
+            String origin,
+            String destination,
+            int estimatedMinutes,
+            Long companyId,
+            String companyName,
+            Long vehicleId,
+            String vehiclePlate,
+            String vehicleType,
+            int seatCapacity,
+            int bookedSeats,
+            Long driverId,
+            String driverName,
+            Instant departureTime,
+            BigDecimal fare,
+            String note,
+            TripStatus status,
+            String assignmentStatus,
+            Instant createdAt) {
+        this(id, routeId, routeName, origin, destination, estimatedMinutes,
+                companyId, companyName, vehicleId, vehiclePlate, vehicleType,
+                seatCapacity, bookedSeats, driverId, driverName, departureTime,
+                fare, note, status, assignmentStatus, null, createdAt);
+    }
 
     public TripResponse(
             Long id,
@@ -53,7 +82,7 @@ public record TripResponse(
         this(id, routeId, routeName, origin, destination, estimatedMinutes,
                 companyId, companyName, vehicleId, vehiclePlate, vehicleType,
                 seatCapacity, bookedSeats, driverId, driverName, departureTime,
-                fare, note, status, "ASSIGNED", createdAt);
+                fare, note, status, "ASSIGNED", null, createdAt);
     }
 
     public static TripResponse from(Trip t) {
@@ -78,6 +107,7 @@ public record TripResponse(
                 t.getNote(),
                 t.getStatus(),
                 t.getAssignmentStatus() != null ? t.getAssignmentStatus().name() : "ASSIGNED",
+                t.getRejectionReason(),
                 t.getCreatedAt());
     }
 }

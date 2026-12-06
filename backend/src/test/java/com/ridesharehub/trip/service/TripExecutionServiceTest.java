@@ -23,6 +23,7 @@ import com.ridesharehub.driver.repository.DriverRepository;
 import com.ridesharehub.route.entity.Route;
 import com.ridesharehub.security.AuthPrincipal;
 import com.ridesharehub.trip.dto.DriverLocationUpdateRequest;
+import com.ridesharehub.trip.dto.RejectTripRequest;
 import com.ridesharehub.trip.dto.StopStatusUpdateRequest;
 import com.ridesharehub.trip.dto.TripLiveSnapshotResponse;
 import com.ridesharehub.trip.dto.TripResponse;
@@ -221,6 +222,23 @@ class TripExecutionServiceTest {
         // Idempotent second reject
         TripResponse rejectedAgain = service.rejectTrip(tripId, DRIVER_PRINCIPAL);
         assertThat(rejectedAgain.assignmentStatus()).isEqualTo("REJECTED");
+    }
+
+    @Test
+    void rejectTripWithReason_requiresNonBlankReasonAndStoresRejectionReason() {
+        assertThatThrownBy(() -> service.rejectTrip(tripId, new RejectTripRequest("   "), DRIVER_PRINCIPAL))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT));
+
+        TripResponse rejected = service.rejectTrip(
+                tripId,
+                new RejectTripRequest("  Xe đang bận hoặc cần bảo dưỡng  "),
+                DRIVER_PRINCIPAL);
+
+        assertThat(rejected.assignmentStatus()).isEqualTo("REJECTED");
+        assertThat(rejected.rejectionReason()).isEqualTo("Xe đang bận hoặc cần bảo dưỡng");
+        assertThat(trip.getRejectionReason()).isEqualTo("Xe đang bận hoặc cần bảo dưỡng");
     }
 
     @Test

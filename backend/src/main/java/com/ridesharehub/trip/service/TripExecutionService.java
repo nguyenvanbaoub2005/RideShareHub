@@ -14,6 +14,7 @@ import com.ridesharehub.notification.enums.NotificationType;
 import com.ridesharehub.notification.service.NotificationService;
 import com.ridesharehub.security.AuthPrincipal;
 import com.ridesharehub.trip.dto.DriverLocationUpdateRequest;
+import com.ridesharehub.trip.dto.RejectTripRequest;
 import com.ridesharehub.trip.dto.StopStatusUpdateRequest;
 import com.ridesharehub.trip.dto.TripLiveSnapshotResponse;
 import com.ridesharehub.trip.dto.TripResponse;
@@ -150,13 +151,36 @@ public class TripExecutionService {
 
     /** POST /api/v1/driver/trips/{tripId}/reject */
     public TripResponse rejectTrip(Long tripId, AuthPrincipal principal) {
+        return rejectTrip(tripId, new RejectTripRequest("Từ chối phân công"), principal);
+    }
+
+    public TripResponse rejectTrip(Long tripId, RejectTripRequest req, AuthPrincipal principal) {
         Trip trip = requireAssignedDriverTrip(tripId, principal);
+        String reason = req != null && req.reason() != null ? req.reason().strip() : "";
+        if (reason.isEmpty()) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNPROCESSABLE_CONTENT,
+                    "Vui lòng chọn hoặc nhập lý do từ chối chuyến đi");
+        }
+        boolean wasAlreadyRejected = trip.getAssignmentStatus() == DriverAssignmentStatus.REJECTED;
         try {
-            trip.rejectAssignment();
+            trip.rejectAssignment(reason);
         } catch (IllegalStateException ex) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, ex.getMessage());
         }
         Trip saved = tripRepository.save(trip);
+        if (!wasAlreadyRejected && notificationService != null) {
+            notificationService.notifyUser(
+                    saved.getCompany().getOwner(),
+                    NotificationType.SYSTEM,
+                    "Tài xế từ chối chuyến #" + saved.getId(),
+                    "Tài xế " + saved.getDriver().getFullName() + " đã từ chối chuyến "
+                            + saved.getRoute().getOrigin() + " → " + saved.getRoute().getDestination()
+                            + ". Lý do: " + reason,
+                    saved.getId(),
+                    null,
+                    NotificationTarget.BOOKING_DETAIL);
+        }
         broadcastSnapshot(saved, "TRIP_REJECTED");
         return TripResponse.from(saved);
     }
@@ -807,7 +831,10 @@ public class TripExecutionService {
         if (trip.getAssignmentStatus() == DriverAssignmentStatus.ACCEPTED) {
             events.add("Tài xế " + trip.getDriver().getFullName() + " đã xác nhận nhận chuyến.");
         } else if (trip.getAssignmentStatus() == DriverAssignmentStatus.REJECTED) {
-            events.add("Tài xế đã từ chối nhận chuyến, đang chờ nhà xe điều phối lại.");
+            String reasonSuffix = trip.getRejectionReason() != null
+                    ? " (Lý do: " + trip.getRejectionReason() + ")"
+                    : "";
+            events.add("Tài xế đã từ chối nhận chuyến" + reasonSuffix + ", đang chờ nhà xe điều phối lại.");
         }
         if (events.isEmpty()) {
             events.add("Chuyến xe đã mở bán và phân công tài xế " + trip.getDriver().getFullName() + ".");
