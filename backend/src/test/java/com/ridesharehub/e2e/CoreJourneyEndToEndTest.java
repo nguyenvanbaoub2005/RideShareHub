@@ -26,6 +26,7 @@ import com.ridesharehub.driver.dto.DriverRequest;
 import com.ridesharehub.driver.dto.DriverResponse;
 import com.ridesharehub.driver.enums.DriverStatus;
 import com.ridesharehub.driver.repository.DriverRepository;
+import com.ridesharehub.notification.repository.NotificationRepository;
 import com.ridesharehub.admin.dto.AdminOverviewResponse;
 import com.ridesharehub.admin.service.AdminDirectoryService;
 import com.ridesharehub.rating.dto.CreateRatingRequest;
@@ -237,9 +238,11 @@ class CoreJourneyEndToEndTest {
     @Autowired private RouteProposalRepository routeProposalRepository;
     @Autowired private TripIncidentRepository tripIncidentRepository;
     @Autowired private RatingRepository ratingRepository;
+    @Autowired private NotificationRepository notificationRepository;
 
     @BeforeEach
     void cleanDb() {
+        notificationRepository.deleteAll();
         ratingRepository.deleteAll();
         tripIncidentRepository.deleteAll();
         tripStopRepository.deleteAll();
