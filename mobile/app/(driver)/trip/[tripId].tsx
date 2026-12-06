@@ -55,6 +55,10 @@ import {
   SeatGlyph,
   StatusBadge,
 } from '../../../src/components/UI';
+import {
+  DriverRouteMapCard,
+  openExternalDirections,
+} from '../../../src/components/DriverRouteMapCard';
 import { CARD_SHADOW, COLORS, PRIMARY_SHADOW } from '../../../src/theme/tokens';
 
 function formatTime(iso: string): string {
@@ -845,6 +849,17 @@ export default function DriverTripDetailScreen() {
           </View>
         ) : null}
 
+        {/* ADD-02 (Figma DR-06 & DR-07): Interactive Optimized Route Map & External Navigation */}
+        {assignmentStatus !== 'REJECTED' && trip.status !== 'CANCELLED' ? (
+          <DriverRouteMapCard
+            origin={trip.origin}
+            destination={trip.destination}
+            tripStatus={trip.status}
+            stops={stops}
+            currentLocation={lastGpsInfo ? { lat: lastGpsInfo.lat, lng: lastGpsInfo.lng } : null}
+          />
+        ) : null}
+
         {/* SP3-P2-03: Ordered Trip Stops Execution Card (DR-05) */}
         <View style={styles.card}>
           <View style={styles.sectionHeaderRow}>
@@ -948,17 +963,34 @@ export default function DriverTripDetailScreen() {
                       </Text>
                       <Text style={styles.stopBookingCode}>Mã vé: {stop.bookingCode}</Text>
                     </View>
-                    {stop.passengerPhone ? (
+                    <View style={styles.stopQuickActions}>
                       <Pressable
-                        onPress={() => Linking.openURL(`tel:${stop.passengerPhone}`)}
-                        style={styles.callPaxBtn}
+                        onPress={() =>
+                          void openExternalDirections({
+                            latitude: stop.latitude,
+                            longitude: stop.longitude,
+                            address: stop.address,
+                            label: `${isPickup ? 'Đón' : 'Trả'} ${stop.passengerName}`,
+                          })
+                        }
+                        style={styles.navStopBtn}
                         accessibilityRole="button"
-                        accessibilityLabel={`Gọi ${stop.passengerName}`}
+                        accessibilityLabel={`Chỉ đường tới điểm ${isPickup ? 'đón' : 'trả'} của ${stop.passengerName}`}
                       >
-                        <PhoneGlyph size={14} color={COLORS.emerald} />
-                        <Text style={styles.callPaxText}>{stop.passengerPhone}</Text>
+                        <Text style={styles.navStopText}>🧭 Chỉ đường</Text>
                       </Pressable>
-                    ) : null}
+                      {stop.passengerPhone ? (
+                        <Pressable
+                          onPress={() => Linking.openURL(`tel:${stop.passengerPhone}`)}
+                          style={styles.callPaxBtn}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Gọi ${stop.passengerName}`}
+                        >
+                          <PhoneGlyph size={14} color={COLORS.emerald} />
+                          <Text style={styles.callPaxText}>{stop.passengerPhone}</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
                   </View>
 
                   {/* Stop Transition Action Buttons when Trip is IN_PROGRESS */}
@@ -1923,6 +1955,26 @@ const styles = StyleSheet.create({
   stopBookingCode: {
     fontSize: 11,
     color: COLORS.slate500,
+  },
+  stopQuickActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+  },
+  navStopBtn: {
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  navStopText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.primary,
   },
   callPaxBtn: {
     flexDirection: 'row',
