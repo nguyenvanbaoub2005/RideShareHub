@@ -11,6 +11,9 @@ import com.ridesharehub.booking.enums.BookingStatus;
 import com.ridesharehub.booking.repository.BookingRepository;
 import com.ridesharehub.company.entity.TransportCompany;
 import com.ridesharehub.company.repository.CompanyRepository;
+import com.ridesharehub.notification.enums.NotificationTarget;
+import com.ridesharehub.notification.enums.NotificationType;
+import com.ridesharehub.notification.service.NotificationService;
 import com.ridesharehub.rating.entity.Rating;
 import com.ridesharehub.rating.repository.RatingRepository;
 import com.ridesharehub.security.AuthPrincipal;
@@ -55,6 +58,7 @@ public class BookingService {
     private final TripSearchService tripSearchService;
     private final CompanyRepository companyRepository;
     private final RatingRepository ratingRepository;
+    private final NotificationService notificationService;
     private final boolean autoConfirm;
     private final long bookCutoffMinutes;
     private final long cancelCutoffMinutes;
@@ -67,6 +71,7 @@ public class BookingService {
             TripSearchService tripSearchService,
             CompanyRepository companyRepository,
             RatingRepository ratingRepository,
+            NotificationService notificationService,
             @Value("${booking.policy.auto-confirm:true}") boolean autoConfirm,
             @Value("${booking.policy.book-cutoff-minutes:15}") long bookCutoffMinutes,
             @Value("${booking.policy.cancel-cutoff-minutes:30}") long cancelCutoffMinutes) {
@@ -76,9 +81,24 @@ public class BookingService {
         this.tripSearchService = tripSearchService;
         this.companyRepository = companyRepository;
         this.ratingRepository = ratingRepository;
+        this.notificationService = notificationService;
         this.autoConfirm = autoConfirm;
         this.bookCutoffMinutes = Math.max(0L, bookCutoffMinutes);
         this.cancelCutoffMinutes = Math.max(0L, cancelCutoffMinutes);
+    }
+
+    public BookingService(
+            BookingRepository bookingRepository,
+            TripRepository tripRepository,
+            UserRepository userRepository,
+            TripSearchService tripSearchService,
+            CompanyRepository companyRepository,
+            RatingRepository ratingRepository,
+            boolean autoConfirm,
+            long bookCutoffMinutes,
+            long cancelCutoffMinutes) {
+        this(bookingRepository, tripRepository, userRepository, tripSearchService,
+                companyRepository, ratingRepository, null, autoConfirm, bookCutoffMinutes, cancelCutoffMinutes);
     }
 
     public BookingService(
@@ -91,7 +111,7 @@ public class BookingService {
             long bookCutoffMinutes,
             long cancelCutoffMinutes) {
         this(bookingRepository, tripRepository, userRepository, tripSearchService,
-                companyRepository, null, autoConfirm, bookCutoffMinutes, cancelCutoffMinutes);
+                companyRepository, null, null, autoConfirm, bookCutoffMinutes, cancelCutoffMinutes);
     }
 
     public BookingService(
@@ -103,7 +123,7 @@ public class BookingService {
             boolean autoConfirm,
             long cancelCutoffMinutes) {
         this(bookingRepository, tripRepository, userRepository, tripSearchService,
-                companyRepository, null, autoConfirm, 15L, cancelCutoffMinutes);
+                companyRepository, null, null, autoConfirm, 15L, cancelCutoffMinutes);
     }
 
     public BookingService(
@@ -114,7 +134,7 @@ public class BookingService {
             CompanyRepository companyRepository,
             boolean autoConfirm) {
         this(bookingRepository, tripRepository, userRepository, tripSearchService,
-                companyRepository, null, autoConfirm, 15L, 30L);
+                companyRepository, null, null, autoConfirm, 15L, 30L);
     }
 
     public BookingService(
@@ -124,7 +144,7 @@ public class BookingService {
             TripSearchService tripSearchService,
             boolean autoConfirm) {
         this(bookingRepository, tripRepository, userRepository, tripSearchService,
-                null, null, autoConfirm, 15L, 30L);
+                null, null, null, autoConfirm, 15L, 30L);
     }
 
     public BookingService(
@@ -232,6 +252,18 @@ public class BookingService {
                 autoConfirm);
 
         Booking saved = bookingRepository.save(booking);
+        if (notificationService != null) {
+            String routeLabel = trip.getRoute().getOrigin() + " → " + trip.getRoute().getDestination();
+            notificationService.notifyUser(
+                    passenger,
+                    NotificationType.BOOKING_CONFIRMED,
+                    autoConfirm ? "Đặt chỗ thành công" : "Đã tiếp nhận yêu cầu đặt chỗ",
+                    "Mã vé " + saved.getBookingCode() + " (" + saved.getSeatCount() + " ghế) tuyến "
+                            + routeLabel + " cùng " + trip.getCompany().getName() + ".",
+                    trip.getId(),
+                    saved.getId(),
+                    NotificationTarget.BOOKING_DETAIL);
+        }
         return BookingResponse.from(saved);
     }
 
@@ -353,6 +385,19 @@ public class BookingService {
 
         tripRepository.save(trip);
         Booking saved = bookingRepository.save(booking);
+        if (notificationService != null) {
+            String routeLabel = trip.getRoute().getOrigin() + " → " + trip.getRoute().getDestination();
+            notificationService.notifyUser(
+                    booking.getPassenger(),
+                    NotificationType.BOOKING_CANCELLED,
+                    "Đặt chỗ đã bị hủy",
+                    "Vé " + booking.getBookingCode() + " tuyến " + routeLabel
+                            + (reason != null && !reason.isBlank() ? " (Lý do: " + reason.strip() + ")" : "")
+                            + " đã được hủy.",
+                    trip.getId(),
+                    saved.getId(),
+                    NotificationTarget.BOOKING_DETAIL);
+        }
         return BookingResponse.from(saved);
     }
 
@@ -370,7 +415,20 @@ public class BookingService {
         } catch (IllegalStateException ex) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, ex.getMessage());
         }
-        return BookingResponse.from(bookingRepository.save(booking));
+        Booking saved = bookingRepository.save(booking);
+        if (notificationService != null) {
+            Trip trip = booking.getTrip();
+            String routeLabel = trip.getRoute().getOrigin() + " → " + trip.getRoute().getDestination();
+            notificationService.notifyUser(
+                    booking.getPassenger(),
+                    NotificationType.BOOKING_CONFIRMED,
+                    "Nhà xe đã xác nhận đặt chỗ",
+                    "Mã vé " + booking.getBookingCode() + " tuyến " + routeLabel + " đã được xác nhận.",
+                    trip.getId(),
+                    saved.getId(),
+                    NotificationTarget.BOOKING_DETAIL);
+        }
+        return BookingResponse.from(saved);
     }
 
     /**
@@ -402,6 +460,18 @@ public class BookingService {
 
         tripRepository.save(trip);
         Booking saved = bookingRepository.save(booking);
+        if (notificationService != null) {
+            String routeLabel = trip.getRoute().getOrigin() + " → " + trip.getRoute().getDestination();
+            notificationService.notifyUser(
+                    booking.getPassenger(),
+                    NotificationType.BOOKING_NO_SHOW,
+                    "Đặt chỗ được ghi nhận vắng mặt",
+                    "Vé " + booking.getBookingCode() + " tuyến " + routeLabel
+                            + " đã được đánh dấu vắng mặt tại điểm đón.",
+                    trip.getId(),
+                    saved.getId(),
+                    NotificationTarget.BOOKING_DETAIL);
+        }
         return BookingResponse.from(saved);
     }
 

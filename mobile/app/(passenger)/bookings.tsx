@@ -2,9 +2,9 @@
  * SP2-P2-03 & SP2-P2-05: Passenger Bookings Screen — Figma PA-11 Tabs + PA-12 Detail Modal & Cancel Policy.
  */
 
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Linking from 'expo-linking';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -89,6 +89,8 @@ const STAR_LABELS = ['', 'Rất tệ', 'Chưa tốt', 'Bình thường', 'Tốt'
 export default function PassengerBookingsScreen() {
   const { session } = useAuth();
   const router = useRouter();
+  const params = useLocalSearchParams<{ bookingId?: string; openRating?: string }>();
+  const deepLinkHandledRef = useRef<string | null>(null);
 
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
   const [tab, setTab] = useState<TabGroup>('UPCOMING');
@@ -202,6 +204,22 @@ export default function PassengerBookingsScreen() {
       void loadBookings(false);
     }, [loadBookings]),
   );
+
+  // ADD-04: Deep-link support when opening a booking or rating prompt from Notifications (PA-14)
+  useEffect(() => {
+    if (!params.bookingId || bookings.length === 0) return;
+    const linkKey = `${params.bookingId}:${params.openRating ?? ''}`;
+    if (deepLinkHandledRef.current === linkKey) return;
+    const targetId = Number(params.bookingId);
+    const matched = bookings.find(b => b.id === targetId);
+    if (!matched) return;
+    deepLinkHandledRef.current = linkKey;
+    setTab(groupOf(matched.status));
+    setSelected(matched);
+    if (params.openRating === '1' && matched.status === 'COMPLETED' && !matched.rated) {
+      openRatingModal(matched);
+    }
+  }, [params.bookingId, params.openRating, bookings]);
 
   async function handleCancelBooking(bookingId: number) {
     if (!session?.accessToken) return;

@@ -9,6 +9,9 @@ import com.ridesharehub.company.repository.VehicleRepository;
 import com.ridesharehub.driver.entity.Driver;
 import com.ridesharehub.driver.enums.DriverStatus;
 import com.ridesharehub.driver.repository.DriverRepository;
+import com.ridesharehub.notification.enums.NotificationTarget;
+import com.ridesharehub.notification.enums.NotificationType;
+import com.ridesharehub.notification.service.NotificationService;
 import com.ridesharehub.security.AuthPrincipal;
 import com.ridesharehub.trip.dto.DriverLocationUpdateRequest;
 import com.ridesharehub.trip.dto.StopStatusUpdateRequest;
@@ -63,6 +66,7 @@ public class TripExecutionService {
     private final VehicleRepository vehicleRepository;
     private final TripRealtimeBroadcaster realtimeBroadcaster;
     private final RouteProposalRepository routeProposalRepository;
+    private final NotificationService notificationService;
 
     public TripExecutionService(
             TripRepository tripRepository,
@@ -78,6 +82,26 @@ public class TripExecutionService {
                 driverRepository,
                 vehicleRepository,
                 realtimeBroadcaster,
+                null,
+                null);
+    }
+
+    public TripExecutionService(
+            TripRepository tripRepository,
+            TripStopRepository tripStopRepository,
+            BookingRepository bookingRepository,
+            DriverRepository driverRepository,
+            VehicleRepository vehicleRepository,
+            TripRealtimeBroadcaster realtimeBroadcaster,
+            RouteProposalRepository routeProposalRepository) {
+        this(
+                tripRepository,
+                tripStopRepository,
+                bookingRepository,
+                driverRepository,
+                vehicleRepository,
+                realtimeBroadcaster,
+                routeProposalRepository,
                 null);
     }
 
@@ -89,7 +113,8 @@ public class TripExecutionService {
             DriverRepository driverRepository,
             VehicleRepository vehicleRepository,
             TripRealtimeBroadcaster realtimeBroadcaster,
-            RouteProposalRepository routeProposalRepository) {
+            RouteProposalRepository routeProposalRepository,
+            NotificationService notificationService) {
         this.tripRepository = tripRepository;
         this.tripStopRepository = tripStopRepository;
         this.bookingRepository = bookingRepository;
@@ -97,6 +122,7 @@ public class TripExecutionService {
         this.vehicleRepository = vehicleRepository;
         this.realtimeBroadcaster = realtimeBroadcaster;
         this.routeProposalRepository = routeProposalRepository;
+        this.notificationService = notificationService;
     }
 
     // ================================================================== SP3-P2-01b: Accept / Reject
@@ -111,6 +137,13 @@ public class TripExecutionService {
         }
         Trip saved = tripRepository.save(trip);
         ensureStopsMaterialized(saved);
+        notifyActivePassengers(
+                saved,
+                NotificationType.DRIVER_ACCEPTED,
+                "Tài xế đã xác nhận nhận chuyến",
+                "Tài xế " + saved.getDriver().getFullName() + " (xe " + saved.getVehicle().getPlateNumber()
+                        + ") đã nhận chuyến " + saved.getRoute().getOrigin() + " → " + saved.getRoute().getDestination() + ".",
+                NotificationTarget.BOOKING_DETAIL);
         broadcastSnapshot(saved, "TRIP_ACCEPTED");
         return TripResponse.from(saved);
     }
@@ -166,6 +199,14 @@ public class TripExecutionService {
         }
 
         Trip saved = tripRepository.save(trip);
+        notifyActivePassengers(
+                saved,
+                NotificationType.TRIP_STARTED,
+                "Chuyến xe đã xuất phát",
+                "Xe " + saved.getVehicle().getPlateNumber() + " tuyến " + saved.getRoute().getOrigin()
+                        + " → " + saved.getRoute().getDestination()
+                        + " đã khởi hành. Chạm để theo dõi vị trí trực tiếp.",
+                NotificationTarget.TRACKING);
         broadcastSnapshot(saved, "TRIP_STARTED");
         return TripResponse.from(saved);
     }
@@ -282,6 +323,17 @@ public class TripExecutionService {
                             BigDecimal.ZERO);
                     tripRepository.save(trip);
                 }
+                if (notificationService != null && stop.getStopType() == TripStopType.PICKUP) {
+                    notificationService.notifyUser(
+                            booking.getPassenger(),
+                            NotificationType.DRIVER_ARRIVED,
+                            "Tài xế đã đến điểm đón",
+                            "Xe " + trip.getVehicle().getPlateNumber() + " đã có mặt tại " + stop.getAddress()
+                                    + ". Vui lòng ra điểm đón nhé!",
+                            trip.getId(),
+                            booking.getId(),
+                            NotificationTarget.TRACKING);
+                }
                 eventType = "STOP_ARRIVED";
             }
             case "PICKED_UP" -> {
@@ -300,6 +352,17 @@ public class TripExecutionService {
                             trip.getLastHeading(),
                             BigDecimal.valueOf(35));
                     tripRepository.save(trip);
+                }
+                if (notificationService != null) {
+                    notificationService.notifyUser(
+                            booking.getPassenger(),
+                            NotificationType.PASSENGER_PICKED_UP,
+                            "Bạn đã lên xe thành công",
+                            "Chúc bạn có chuyến đi an toàn cùng " + trip.getCompany().getName()
+                                    + " đến " + booking.getDropoffAddress() + ".",
+                            trip.getId(),
+                            booking.getId(),
+                            NotificationTarget.TRACKING);
                 }
                 eventType = "STOP_PICKED_UP";
             }
@@ -338,6 +401,17 @@ public class TripExecutionService {
                                 trip.getLastHeading(),
                                 BigDecimal.valueOf(30));
                         tripRepository.save(trip);
+                    }
+                    if (notificationService != null) {
+                        notificationService.notifyUser(
+                                booking.getPassenger(),
+                                NotificationType.RATING_REMINDER,
+                                "Chuyến đi hoàn tất — Mời bạn đánh giá",
+                                "Cảm ơn bạn đã đồng hành cùng " + trip.getCompany().getName()
+                                        + ". Hãy dành ít giây đánh giá tài xế và nhà xe nhé!",
+                                trip.getId(),
+                                booking.getId(),
+                                NotificationTarget.RATING);
                     }
                     eventType = "STOP_DROPPED_OFF";
                 }
@@ -543,6 +617,30 @@ public class TripExecutionService {
         if (realtimeBroadcaster == null) return;
         TripLiveSnapshotResponse snapshot = buildSnapshot(trip, eventType, null);
         realtimeBroadcaster.broadcast(trip.getId(), snapshot);
+    }
+
+    private void notifyActivePassengers(
+            Trip trip,
+            NotificationType type,
+            String title,
+            String body,
+            NotificationTarget target) {
+        if (notificationService == null) return;
+        List<Booking> bookings = bookingRepository.findAllByTrip_IdOrderByCreatedAtAsc(trip.getId());
+        for (Booking b : bookings) {
+            if (b.getStatus() == BookingStatus.CONFIRMED
+                    || b.getStatus() == BookingStatus.PENDING
+                    || b.getStatus() == BookingStatus.PICKED_UP) {
+                notificationService.notifyUser(
+                        b.getPassenger(),
+                        type,
+                        title,
+                        body,
+                        trip.getId(),
+                        b.getId(),
+                        target);
+            }
+        }
     }
 
     private TripLiveSnapshotResponse buildSnapshot(Trip trip, String eventType) {

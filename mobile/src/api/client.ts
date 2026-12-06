@@ -762,6 +762,88 @@ export async function getDriverTripIncidents(
   return result.data;
 }
 
+// ---- ADD-04: Passenger Notification Center (PA-14) --------------------------
+
+export type NotificationType =
+  | 'BOOKING_CONFIRMED'
+  | 'BOOKING_CANCELLED'
+  | 'BOOKING_NO_SHOW'
+  | 'DRIVER_ACCEPTED'
+  | 'TRIP_STARTED'
+  | 'DRIVER_ARRIVED'
+  | 'PASSENGER_PICKED_UP'
+  | 'TRIP_COMPLETED'
+  | 'TRIP_CANCELLED'
+  | 'RATING_REMINDER'
+  | 'SYSTEM';
+
+export type NotificationTarget = 'BOOKING_DETAIL' | 'TRACKING' | 'RATING';
+
+export interface NotificationRecord {
+  id: number;
+  type: NotificationType;
+  title: string;
+  body: string;
+  tripId?: number | null;
+  bookingId?: number | null;
+  targetView: NotificationTarget;
+  read: boolean;
+  readAt?: string | null;
+  createdAt: string;
+}
+
+export interface NotificationListResponse {
+  items: NotificationRecord[];
+  unreadCount: number;
+}
+
+export async function getMyNotifications(
+  accessToken: string,
+  unreadOnly = false,
+): Promise<NotificationListResponse> {
+  const qs = unreadOnly ? '?unreadOnly=true' : '';
+  const result = await request<NotificationListResponse>(`/api/v1/notifications${qs}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return result.data;
+}
+
+export async function getUnreadNotificationCount(accessToken: string): Promise<number> {
+  const result = await request<{ unreadCount: number }>('/api/v1/notifications/unread-count', {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return result.data?.unreadCount ?? 0;
+}
+
+export async function markNotificationRead(
+  accessToken: string,
+  notificationId: number,
+): Promise<NotificationRecord> {
+  const result = await request<NotificationRecord>(
+    `/api/v1/notifications/${notificationId}/read`,
+    {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    },
+  );
+  return result.data;
+}
+
+export async function markAllNotificationsRead(
+  accessToken: string,
+): Promise<{ markedCount: number; unreadCount: number }> {
+  const result = await request<{ markedCount: number; unreadCount: number }>(
+    '/api/v1/notifications/read-all',
+    {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    },
+  );
+  return result.data;
+}
+
 // ---- Error -----------------------------------------------------------------
 
 export class ApiError extends Error {

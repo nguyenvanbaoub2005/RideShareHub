@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, type ReactNode } from 'react';
+import React, { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import {
   ArrowUpDown,
+  Bell,
   Building2,
   BusFront,
   Calendar,
@@ -31,6 +32,8 @@ import {
   User,
   X,
 } from './LucideIcons';
+import { getUnreadNotificationCount } from '../api/client';
+import { useAuth } from '../session/AuthContext';
 import { CARD_SHADOW, COLORS } from '../theme/tokens';
 
 export function BusGlyph({ size = 24, color = '#ffffff' }: { size?: number; color?: string }) {
@@ -47,6 +50,10 @@ export function TicketGlyph({ size = 21, color }: { size?: number; color: string
 
 export function UserGlyph({ size = 21, color }: { size?: number; color: string }) {
   return <User size={size} color={color} strokeWidth={2} />;
+}
+
+export function BellGlyph({ size = 21, color }: { size?: number; color: string }) {
+  return <Bell size={size} color={color} strokeWidth={2} />;
 }
 
 export function EyeGlyph({
@@ -374,16 +381,45 @@ export function KeyValueRow({
   );
 }
 
-/** Passenger Bottom Navigation Bar matching Figma PA-04 / PA-11 */
+/** Passenger Bottom Navigation Bar matching Figma PA-04 / PA-11 / PA-14 (4 tabs + unread badge) */
 export function PassengerTabBar({
   active,
+  unreadCountOverride,
 }: {
-  active: 'home' | 'bookings' | 'account';
+  active: 'home' | 'bookings' | 'notifications' | 'account';
+  unreadCountOverride?: number;
 }) {
   const router = useRouter();
-  const items: { id: 'home' | 'bookings' | 'account'; label: string; path: string }[] = [
+  const { session } = useAuth();
+  const [fetchedUnread, setFetchedUnread] = useState(0);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (unreadCountOverride !== undefined || !session?.accessToken) return;
+      let cancelled = false;
+      void getUnreadNotificationCount(session.accessToken)
+        .then(count => {
+          if (!cancelled) setFetchedUnread(count);
+        })
+        .catch(() => {
+          // Silently ignore badge fetch errors so navigation stays smooth
+        });
+      return () => {
+        cancelled = true;
+      };
+    }, [session?.accessToken, unreadCountOverride]),
+  );
+
+  const unreadCount = unreadCountOverride !== undefined ? unreadCountOverride : fetchedUnread;
+
+  const items: {
+    id: 'home' | 'bookings' | 'notifications' | 'account';
+    label: string;
+    path: string;
+  }[] = [
     { id: 'home', label: 'Trang chủ', path: '/(passenger)' },
     { id: 'bookings', label: 'Chuyến của tôi', path: '/(passenger)/bookings' },
+    { id: 'notifications', label: 'Thông báo', path: '/(passenger)/notifications' },
     { id: 'account', label: 'Cá nhân', path: '/(passenger)/account' },
   ];
 
@@ -403,14 +439,28 @@ export function PassengerTabBar({
             accessibilityState={{ selected: isActive }}
           >
             {isActive ? <View style={uiStyles.tabIndicator} /> : null}
-            {item.id === 'home' ? (
-              <HomeGlyph size={21} color={color} />
-            ) : item.id === 'bookings' ? (
-              <TicketGlyph size={21} color={color} />
-            ) : (
-              <UserGlyph size={21} color={color} />
-            )}
-            <Text style={[uiStyles.tabLabel, isActive && uiStyles.tabTextActive]}>
+            <View style={uiStyles.tabIconWrap}>
+              {item.id === 'home' ? (
+                <HomeGlyph size={21} color={color} />
+              ) : item.id === 'bookings' ? (
+                <TicketGlyph size={21} color={color} />
+              ) : item.id === 'notifications' ? (
+                <BellGlyph size={21} color={color} />
+              ) : (
+                <UserGlyph size={21} color={color} />
+              )}
+              {item.id === 'notifications' && unreadCount > 0 ? (
+                <View style={uiStyles.unreadBadge}>
+                  <Text style={uiStyles.unreadBadgeText}>
+                    {unreadCount > 99 ? '99+' : String(unreadCount)}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+            <Text
+              style={[uiStyles.tabLabel, isActive && uiStyles.tabTextActive]}
+              numberOfLines={1}
+            >
               {item.label}
             </Text>
           </Pressable>
@@ -628,6 +678,30 @@ const uiStyles = StyleSheet.create({
   },
   tabLabel: { fontSize: 11, fontWeight: '600', color: COLORS.slate500 },
   tabTextActive: { color: COLORS.primary },
+  tabIconWrap: {
+    position: 'relative',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unreadBadge: {
+    position: 'absolute',
+    top: -5,
+    right: -11,
+    minWidth: 17,
+    height: 17,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    backgroundColor: COLORS.danger,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: COLORS.surface,
+  },
+  unreadBadgeText: {
+    color: '#ffffff',
+    fontSize: 9,
+    fontWeight: '800',
+  },
 
   driverTabBar: {
     flexDirection: 'row',
