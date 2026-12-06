@@ -14,6 +14,9 @@ import com.ridesharehub.driver.dto.DriverStatusRequest;
 import com.ridesharehub.driver.entity.Driver;
 import com.ridesharehub.driver.enums.DriverStatus;
 import com.ridesharehub.driver.repository.DriverRepository;
+import com.ridesharehub.notification.enums.NotificationTarget;
+import com.ridesharehub.notification.enums.NotificationType;
+import com.ridesharehub.notification.service.NotificationService;
 import com.ridesharehub.route.entity.Route;
 import com.ridesharehub.route.repository.RouteRepository;
 import com.ridesharehub.security.AuthPrincipal;
@@ -43,6 +46,7 @@ public class TripService {
     private final VehicleRepository vehicleRepository;
     private final DriverRepository driverRepository;
     private final BookingRepository bookingRepository;
+    private final NotificationService notificationService;
 
     @Autowired
     public TripService(TripRepository tripRepository,
@@ -50,13 +54,25 @@ public class TripService {
             RouteRepository routeRepository,
             VehicleRepository vehicleRepository,
             DriverRepository driverRepository,
-            BookingRepository bookingRepository) {
+            BookingRepository bookingRepository,
+            NotificationService notificationService) {
         this.tripRepository = tripRepository;
         this.companyRepository = companyRepository;
         this.routeRepository = routeRepository;
         this.vehicleRepository = vehicleRepository;
         this.driverRepository = driverRepository;
         this.bookingRepository = bookingRepository;
+        this.notificationService = notificationService;
+    }
+
+    public TripService(TripRepository tripRepository,
+            CompanyRepository companyRepository,
+            RouteRepository routeRepository,
+            VehicleRepository vehicleRepository,
+            DriverRepository driverRepository,
+            BookingRepository bookingRepository) {
+        this(tripRepository, companyRepository, routeRepository, vehicleRepository,
+                driverRepository, bookingRepository, null);
     }
 
     public TripService(TripRepository tripRepository,
@@ -64,7 +80,8 @@ public class TripService {
             RouteRepository routeRepository,
             VehicleRepository vehicleRepository,
             DriverRepository driverRepository) {
-        this(tripRepository, companyRepository, routeRepository, vehicleRepository, driverRepository, null);
+        this(tripRepository, companyRepository, routeRepository, vehicleRepository,
+                driverRepository, null, null);
     }
 
     // ================================================================== CRUD
@@ -199,6 +216,18 @@ public class TripService {
             for (Booking booking : activeBookings) {
                 booking.cancel("Chuyến xe bị hủy bởi nhà xe");
                 bookingRepository.save(booking);
+                if (notificationService != null) {
+                    String routeLabel = trip.getRoute().getOrigin() + " → " + trip.getRoute().getDestination();
+                    notificationService.notifyUser(
+                            booking.getPassenger(),
+                            NotificationType.TRIP_CANCELLED,
+                            "Nhà xe đã hủy chuyến",
+                            trip.getCompany().getName() + " đã hủy chuyến " + routeLabel
+                                    + " (mã vé " + booking.getBookingCode() + "). Vui lòng chọn chuyến khác phù hợp.",
+                            trip.getId(),
+                            booking.getId(),
+                            NotificationTarget.BOOKING_DETAIL);
+                }
             }
         }
         return TripResponse.from(tripRepository.save(trip));
