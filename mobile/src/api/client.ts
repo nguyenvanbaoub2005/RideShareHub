@@ -493,6 +493,24 @@ export async function cancelBooking(
   return result.data;
 }
 
+export async function markBookingNoShow(
+  accessToken: string,
+  bookingId: number,
+  reason?: string,
+): Promise<BookingRecord> {
+  const result = await request<BookingRecord>(
+    `/api/v1/bookings/${bookingId}/no-show`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ reason: reason?.trim() || null }),
+    },
+  );
+  return result.data;
+}
+
 export async function createBookingRating(
   accessToken: string,
   bookingId: number,

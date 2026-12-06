@@ -319,6 +319,28 @@ class TripExecutionServiceTest {
                         .isEqualTo(HttpStatus.FORBIDDEN));
     }
 
+    @Test
+    void completeTrip_succeedsWhenBookingMarkedNoShowAndStopsSkipped() {
+        service.acceptTrip(tripId, DRIVER_PRINCIPAL);
+        service.startTrip(tripId, DRIVER_PRINCIPAL);
+
+        List<TripStopResponse> stopsBefore = service.listTripStopsForDriver(tripId, DRIVER_PRINCIPAL);
+        assertThat(stopsBefore).hasSize(2);
+
+        // Simulate BookingService.markNoShow skipping both PICKUP and DROPOFF stops
+        booking.markNoShow("Khách không có mặt tại điểm đón");
+        stopStore.forEach(TripStop::markSkipped);
+
+        assertThat(service.listTripStopsForDriver(tripId, DRIVER_PRINCIPAL)).isEmpty();
+        assertThat(stopStore).allSatisfy(s -> assertThat(s.getStatus()).isEqualTo(TripStopStatus.SKIPPED));
+
+        // Driver can complete the trip without deadlock
+        TripResponse completedTrip = service.completeTrip(tripId, DRIVER_PRINCIPAL);
+        assertThat(completedTrip.status()).isEqualTo(TripStatus.COMPLETED);
+        assertThat(driver.getStatus()).isEqualTo(DriverStatus.AVAILABLE);
+        assertThat(vehicle.getStatus()).isEqualTo(VehicleStatus.AVAILABLE);
+    }
+
     private static void setId(Object entity, Object idValue) throws Exception {
         Field f = entity.getClass().getDeclaredField("id");
         f.setAccessible(true);
