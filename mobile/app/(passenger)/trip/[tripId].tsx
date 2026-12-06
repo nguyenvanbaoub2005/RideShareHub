@@ -28,6 +28,7 @@ import {
   type TripSearchResult,
   updateMyProfile,
 } from '../../../src/api/client';
+import { CompanyReviewsCard } from '../../../src/components/CompanyReviewsCard';
 import { LocationPickerField } from '../../../src/components/LocationPickerField';
 import { useAuth } from '../../../src/session/AuthContext';
 import { decodeAccessTokenClaims } from '../../../src/session/jwt';
@@ -949,6 +950,14 @@ export default function TripDetailScreen() {
             </View>
           </View>
         </Card>
+
+        {/* ADD-05: Detailed Company Passenger Reviews Card (PA-07) */}
+        <CompanyReviewsCard
+          companyId={trip.companyId}
+          companyName={companyName}
+          fallbackRating={trip.companyRating}
+          fallbackCount={trip.companyRatingCount}
+        />
       </ScrollView>
 
       {/* PA-07 Sticky Footer */}
