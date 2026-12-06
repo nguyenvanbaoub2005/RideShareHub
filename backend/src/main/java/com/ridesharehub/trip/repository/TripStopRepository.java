@@ -29,4 +29,6 @@ public interface TripStopRepository extends JpaRepository<TripStop, Long> {
     Optional<TripStop> findByIdWithDetails(@Param("stopId") Long stopId);
 
     Optional<TripStop> findByBooking_IdAndStopType(Long bookingId, TripStopType stopType);
+
+    List<TripStop> findAllByBooking_Id(Long bookingId);
 }

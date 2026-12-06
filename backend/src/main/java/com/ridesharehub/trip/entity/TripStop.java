@@ -106,6 +106,9 @@ public class TripStop {
     }
 
     public void markArrived() {
+        if (this.status == TripStopStatus.SKIPPED) {
+            throw new IllegalStateException("Cannot mark a SKIPPED stop as ARRIVED");
+        }
         if (this.status == TripStopStatus.ARRIVED || this.status == TripStopStatus.COMPLETED) {
             return; // Idempotent
         }
@@ -115,6 +118,9 @@ public class TripStop {
     }
 
     public void markCompleted() {
+        if (this.status == TripStopStatus.SKIPPED) {
+            throw new IllegalStateException("Cannot mark a SKIPPED stop as COMPLETED");
+        }
         if (this.status == TripStopStatus.COMPLETED) {
             return; // Idempotent
         }
@@ -123,6 +129,20 @@ public class TripStop {
         }
         this.status = TripStopStatus.COMPLETED;
         this.completedAt = Instant.now();
+        this.updatedAt = Instant.now();
+    }
+
+    /**
+     * Marks a PENDING or ARRIVED stop as SKIPPED (e.g., when the booking is marked NO_SHOW or CANCELLED).
+     */
+    public void markSkipped() {
+        if (this.status == TripStopStatus.SKIPPED) {
+            return; // Idempotent
+        }
+        if (this.status == TripStopStatus.COMPLETED) {
+            throw new IllegalStateException("Cannot skip an already COMPLETED stop");
+        }
+        this.status = TripStopStatus.SKIPPED;
         this.updatedAt = Instant.now();
     }
 
